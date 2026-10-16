@@ -100,9 +100,11 @@ Hệ thống quản lý theo mô hình **Multi-Tenant (Mỗi khách hàng/công 
 | 25 | `Manufacturer` | Hàng hóa | Nhà sản xuất / Xưởng may gia công |
 | 26 | `Category` | Hàng hóa | Loại hàng (Áo, Quần...) |
 | 27 | `Subcategory` | Hàng hóa | Chủng loại (Áo thun, Jean...) |
-| 28 | `Product` | Hàng hóa & Tồn kho | Sản phẩm, biến thể màu/size, SKU, Barcode |
-| 29 | `FactoryOrder` | Đơn NSX & Lô SX | Đơn đặt hàng NSX, mã PO, mã Lô, kiểm hàng QC |
-| 30 | `FactoryOrderItem`| Đơn NSX & Lô SX | Chi tiết số lượng biến thể trong lô sản xuất |
+| 28 | `ProductCollection` | Hàng hóa | Bộ sưu tập / Mùa vụ (Mã `/[Chữ][Số][Số]` ngẫu nhiên e.g. `/A01`) |
+| 29 | `Product` | Hàng hóa & Tồn kho | Sản phẩm, biến thể màu/size, SKU, Barcode, liên kết BST |
+| 30 | `FactoryOrder` | Đơn NSX & Lô SX | Đơn đặt hàng NSX, mã PO, mã Lô, kiểm hàng QC |
+| 31 | `FactoryOrderItem`| Đơn NSX & Lô SX | Chi tiết số lượng biến thể trong lô sản xuất |
+| 32 | `SystemTabConfig` | Super Admin & Platform | Cấu hình bật/tắt hiển thị hoặc làm mờ tab (Đang cập nhật, Đang bảo trì, Coming soon) toàn hệ thống |
 
 ---
 

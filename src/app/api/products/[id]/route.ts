@@ -22,8 +22,17 @@ export async function PUT(request: Request, { params }: Params) {
       unit,
       costPrice,
       sellingPrice,
+      costType,
+      costBreakdown,
+      targetMargin,
+      pricingStrategy,
+      suggestedPrice,
+      channelPrices,
       imageUrl,
       description,
+      collectionId,
+      collectionName,
+      collectionCode,
     } = body;
 
     const existing = await prisma.product.findUnique({
@@ -35,7 +44,7 @@ export async function PUT(request: Request, { params }: Params) {
       return NextResponse.json({ error: "Không tìm thấy sản phẩm" }, { status: 404 });
     }
 
-    const { getColorCode, getSizeCode, generateSku, generateEan8Barcode } = await import("@/lib/sku-engine");
+    const { getColorCode, getSizeCode, generateSku, generateDynamicSku, generateEan8Barcode } = await import("@/lib/sku-engine");
 
     const newColorName = colorName !== undefined ? (colorName ? colorName.trim() : null) : existing.colorName;
     const newSizeName = sizeName !== undefined ? (sizeName ? sizeName.trim() : null) : existing.sizeName;
@@ -43,13 +52,24 @@ export async function PUT(request: Request, { params }: Params) {
     const colorCode = getColorCode(newColorName || "");
     const sizeCode = getSizeCode(newSizeName || "");
 
-    const newSku = generateSku(
-      existing.category.codeLetter,
-      existing.subcategory.codeLetter,
-      existing.itemCode,
-      colorCode,
-      sizeCode
-    );
+    let newSku = existing.sku;
+    if (body.sku && typeof body.sku === "string" && body.sku.trim()) {
+      newSku = body.sku.trim();
+    } else if (newColorName !== existing.colorName || newSizeName !== existing.sizeName) {
+      if (existing.classificationAttributes && Array.isArray(existing.classificationAttributes) && (existing.classificationAttributes as any[]).length > 0) {
+        const attrs = existing.classificationAttributes as any[];
+        const tierCodes = attrs.map((a: any) => a.code || "01");
+        newSku = generateDynamicSku(existing.category.codeLetter, existing.subcategory.codeLetter, existing.itemCode, tierCodes);
+      } else {
+        newSku = generateSku(
+          existing.category.codeLetter,
+          existing.subcategory.codeLetter,
+          existing.itemCode,
+          colorCode,
+          sizeCode
+        );
+      }
+    }
 
     let newBarcode = existing.barcode;
     let needsReprint = existing.barcodeNeedsReprint;
@@ -65,12 +85,72 @@ export async function PUT(request: Request, { params }: Params) {
       needsReprint = true;
     }
 
+    // Resolve Collection updates
+    let targetCollectionId = existing.collectionId;
+    let targetCollectionName = existing.collectionName;
+    let targetCollectionCode = existing.collectionCode;
+
+    if (collectionId !== undefined) {
+      if (collectionId === null || collectionId === "") {
+        targetCollectionId = null;
+        targetCollectionName = null;
+        targetCollectionCode = null;
+      } else {
+        const col = await prisma.productCollection.findFirst({
+          where: { id: collectionId, companyId },
+        });
+        if (col) {
+          targetCollectionId = col.id;
+          targetCollectionName = col.name;
+          targetCollectionCode = col.code;
+        }
+      }
+    } else if (collectionName !== undefined) {
+      const trimmedColName = (collectionName || "").trim();
+      if (!trimmedColName) {
+        targetCollectionId = null;
+        targetCollectionName = null;
+        targetCollectionCode = null;
+      } else {
+        let col = await prisma.productCollection.findFirst({
+          where: { companyId, name: { equals: trimmedColName, mode: "insensitive" } },
+        });
+        if (!col) {
+          const existingCols = await prisma.productCollection.findMany({
+            where: { companyId },
+            select: { code: true },
+          });
+          const existingCodes = existingCols.map((c) => c.code);
+          const { generateCollectionCode } = await import("@/lib/sku-engine");
+          let cCode = (collectionCode || "").trim().toUpperCase();
+          if (!cCode || !/^\/[A-Z0-9]{3}$/.test(cCode)) {
+            cCode = generateCollectionCode(existingCodes, trimmedColName.charAt(0));
+          } else if (!cCode.startsWith("/")) {
+            cCode = `/${cCode}`;
+          }
+          col = await prisma.productCollection.create({
+            data: {
+              companyId,
+              name: trimmedColName,
+              code: cCode,
+            },
+          });
+        }
+        targetCollectionId = col.id;
+        targetCollectionName = col.name;
+        targetCollectionCode = col.code;
+      }
+    }
+
     const updated = await prisma.product.update({
       where: { id, companyId },
       data: {
         name: name !== undefined ? name.trim() : existing.name,
         brandName: brandName !== undefined ? (brandName ? brandName.trim() : null) : existing.brandName,
         manufacturerId: targetMfrId,
+        collectionId: targetCollectionId,
+        collectionName: targetCollectionName,
+        collectionCode: targetCollectionCode,
         colorName: newColorName,
         colorCode,
         sizeName: newSizeName,
@@ -81,6 +161,12 @@ export async function PUT(request: Request, { params }: Params) {
         unit: unit ? unit.trim() : existing.unit,
         costPrice: costPrice !== undefined ? parseFloat(costPrice) : existing.costPrice,
         sellingPrice: sellingPrice !== undefined ? parseFloat(sellingPrice) : existing.sellingPrice,
+        costType: costType !== undefined ? costType : existing.costType,
+        costBreakdown: costBreakdown !== undefined ? costBreakdown : existing.costBreakdown,
+        targetMargin: targetMargin !== undefined ? (targetMargin !== null ? parseFloat(targetMargin) : null) : existing.targetMargin,
+        pricingStrategy: pricingStrategy !== undefined ? pricingStrategy : existing.pricingStrategy,
+        suggestedPrice: suggestedPrice !== undefined ? (suggestedPrice !== null ? parseFloat(suggestedPrice) : 0) : existing.suggestedPrice,
+        channelPrices: channelPrices !== undefined ? channelPrices : existing.channelPrices,
         imageUrl: imageUrl !== undefined ? (imageUrl ? imageUrl.trim() : null) : existing.imageUrl,
         description: description !== undefined ? (description ? description.trim() : null) : existing.description,
       },
@@ -88,6 +174,7 @@ export async function PUT(request: Request, { params }: Params) {
         category: true,
         subcategory: true,
         manufacturer: true,
+        collection: true,
       },
     });
 

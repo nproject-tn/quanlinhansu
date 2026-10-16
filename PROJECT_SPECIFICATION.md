@@ -14,9 +14,12 @@
 6. [Phân hệ 3: Hồ sơ Nhân viên & Theo dõi Giờ làm (Employees & Hours)](#6-phân-hệ-3-hồ-sơ-nhân-viên--theo-dõi-giờ-làm)
 7. [Phân hệ 4: Cấu hình Ca & Quy tắc Định biên (Shift Templates & Rules)](#7-phân-hệ-4-cấu-hình-ca--quy-tắc-định-biên)
 8. [Phân hệ 5: Lịch Xếp Ca Thông minh & Vận hành Ca (Smart Scheduling Engine)](#8-phân-hệ-5-lịch-xếp-ca-thông-minh--vận-hành-ca)
-9. [Phân hệ 6: Hàng hóa, Tồn kho & Đơn đặt NSX (Goods, Inventory & Factory Orders)](#9-phân-hệ-6-hàng-hóa-tồn-kho--đơn-đặt-nsx)
+9. [Phân hệ 6: Hàng hóa, Tồn kho, Định giá Bán & Đơn đặt NSX (Goods, Inventory, Pricing Engine & Factory Orders)](#9-phân-hệ-6-hàng-hóa-tồn-kho--đơn-đặt-nsx)
 10. [Phân hệ 7: Cài đặt Doanh nghiệp & Thành viên (Settings & Members)](#10-phân-hệ-7-cài-đặt-doanh-nghiệp--thành-viên)
-11. [Quy tắc Duy trì & Cập nhật Bản thiết kế này (Maintenance Rules)](#11-quy-tắc-duy-trì--cập-nhật-bản-thiết-kế-này)
+11. [Phân hệ 8: Đơn hàng & Bán hàng Đa kênh (Multi-Channel Orders, POS & E-commerce Revenue)](#78-phân-hệ-8-đơn-hàng--bán-hàng-đa-kênh-multi-channel-orders-pos--e-commerce-revenue)
+12. [Phân hệ 9: Thông báo Cá nhân & Lịch sử Thao tác (Notification Center & Audit Trail)](#79-phân-hệ-thông-báo-cá-nhân--lịch-sử-thao-tác-notification-center--audit-trail)
+13. [Phân hệ 10: Quản lý Tài chính, Chi phí & Kê khai Thuế Đa kênh (Corporate Finance, Cost Structure & Tax Compliance)](#710-phân-hệ-10-quản-lý-tài-chính-chi-phí--kê-khai-thuế-đa-kênh-corporate-finance-cost-structure--tax-compliance)
+14. [Quy tắc Duy trì & Cập nhật Bản thiết kế này (Maintenance Rules)](#11-quy-tắc-duy-trì--cập-nhật-bản-thiết-kế-này)
 
 ---
 
@@ -146,13 +149,15 @@
 24. **Manufacturer**: Nhà sản xuất / Xưởng may gia công (id, companyId, name, code, address, phone, taxId, country).
 25. **Category**: Chủng loại sản phẩm cấp 1 (id, companyId, name, codeLetter, description).
 26. **Subcategory**: Chất liệu / Chủng loại cấp 2 (id, companyId, categoryId, name, codeLetter).
-27. **Product**: Dòng sản phẩm & Biến thể SKU (id, companyId, name, sku, barcode, brandName, categoryId, subcategoryId, manufacturerId, colorName, sizeName, unit, costPrice, sellingPrice, stockQuantity, minStock, imageUrl, description, barcodeNeedsReprint).
-28. **FactoryOrder**: Đơn đặt hàng sản xuất / Phiếu đặt xưởng PO (id, companyId, poNumber, manufacturerId, orderDate, expectedDeliveryDate, actualReceivedDate, status, note, totalCost).
-29. **FactoryOrderItem**: Chi tiết mặt hàng trong đơn đặt xưởng & Lô hàng (id, companyId, factoryOrderId, productId, batchCode, orderQuantity, qcPassedQuantity, qcDefectQuantity, status, note).
+27. **Product**: Dòng sản phẩm & Biến thể SKU (id, companyId, name, sku, barcode, brandName, categoryId, subcategoryId, manufacturerId, colorName, sizeName, classificationAttributes JSON, unit, costPrice, sellingPrice, suggestedPrice, costType, costBreakdown JSON, targetMargin, pricingStrategy, channelPrices JSON, stockQuantity, minStock, imageUrl, description, barcodeNeedsReprint).
+28. **FactoryOrder**: Đơn đặt hàng sản xuất / Phiếu đặt xưởng PO (id, companyId, code, batchCode, manufacturerId, manufacturerName, productId, productName, sku, colorName, sizeName, orderQuantity, qcPassedQuantity, qcFailedQuantity, costType, costBreakdown JSON, targetMargin, unitCost, shippingCost, otherCost, totalCost, suggestedPrice, orderDate, expectedDate, receivedDate, qcNotes, failReasonNotes, status, batchLabelsPrinted).
+29. **FactoryOrderItem**: Chi tiết mặt hàng trong đơn đặt xưởng & Lô hàng (id, companyId, factoryOrderId, productId, sku, productName, colorName, sizeName, orderQuantity, unitCost, suggestedPrice, qcPassedQuantity, qcFailedQuantity, status, note).
 30. **Customer**: Khách hàng & CRM (id, companyId, name, phone, email, address, totalOrders, totalSpent).
-31. **Order**: Đơn hàng đa kênh (id, companyId, code, orderDate, channel, storeId, employeeId, customerId, customerName, customerPhone, customerAddress, totalAmount, discountAmount, shippingFee, finalAmount, paymentStatus, paymentMethod, orderStatus, externalOrderId, externalTrackingCode, note).
+31. **Order**: Đơn hàng đa kênh (id, companyId, code, orderDate, channel, storeId, employeeId, customerId, customerName, customerPhone, customerAddress, totalAmount, discountAmount, shippingFee, finalAmount, paymentStatus, paymentMethod, orderStatus, externalOrderId, externalTrackingCode, carrier, returnOrderCode, payoutAmount, taxAmount, platformFee, refundAmount, feeDetails JSON, note).
 32. **OrderItem**: Chi tiết mặt hàng trong đơn (id, companyId, orderId, productId, sku, productName, unitPrice, costPrice, quantity, discount, totalPrice).
 33. **EcommerceConnection**: Cấu hình liên kết sàn TMĐT (id, companyId, platform, shopId, shopName, accessToken, refreshToken, expiresAt, isActive, autoSyncStock, autoSyncOrders).
+34. **ChannelFeeConfig**: Cấu hình phí sàn & thuế doanh thu thực thu theo kênh bán (id, companyId, channel, subType, vatRate, personalTaxRate, transactionFeeRate, fixedFeeRate, affiliateFeeRate, voucherExtraFeeRate, piShipFee, infrastructureFee, hasPiShip, isActive).
+35. **FixedCostConfig**: Cấu hình chi phí vận hành cố định doanh nghiệp (id, companyId, rentCost, payrollCost, utilitiesCost, warehouseCost, otherCost, estimatedMonthlySales, notes).
 
 ---
 
@@ -332,13 +337,17 @@
     * **Chặn tạo 2 ca có giờ làm giống hệt nhau hoặc lọt lòng trong nhau trong cùng một bảng cấu hình**: Hệ thống tuyệt đối không cho phép tạo hoặc chỉnh sửa 2 ca làm việc có cùng giờ bắt đầu/kết thúc, hoặc ca này nằm lọt lòng hoàn toàn / bao trọn ca kia trong cùng một bảng cấu hình (ví dụ: Ca 1 từ `08:00 - 11:00` thì Ca 2 KHÔNG THỂ là `09:00 - 11:00`, `08:00 - 10:00`, `08:30 - 10:30` hay `07:00 - 12:00`). Áp dụng nghiêm ngặt ở cả giao diện `shift-config-client.tsx` và API `POST/PUT /api/shift-templates`.
     * **Bảo lưu logic giao nhau giữa các ca (Overlapping Shifts)**: Các ca làm việc vẫn được phép giao thoa/gối đầu nhau 1 tiếng hoặc nhiều tiếng (ví dụ: Ca 1 từ `08:00 - 11:00` và Ca 2 từ `09:00 - 12:00` giao nhau 2 tiếng) để phục vụ nhu cầu bàn giao ca hoặc tăng cường nhân sự giờ cao điểm.
     * **Bộ sinh khung giờ mặc định tuần tự 24/7**: Khi tạo ca làm việc mới, hệ thống tự động sinh các khung giờ kế tiếp nhau chia đều vòng tròn 24 tiếng mà không bị lặp lại khung giờ sáng.
-  * **Cơ Chế Xoá An Toàn & Triệt Tiêu Ca Vô Hình (Safe Cascade Cleanup & Ghost Shift Prevention)**:
-    * **Cảnh báo khi có nhân viên đã xếp ca**: Khi xoá ca làm việc mẫu (`DELETE /api/shift-templates/[id]`) hoặc xoá bảng cấu hình ca (`DELETE /api/shift-config-periods/[id]`) mà các ca đó đã có nhân viên được xếp trong Lịch Xếp Ca (`ShiftAssignment`), hệ thống sẽ **không tự ý xoá ngầm hay ẩn mềm (soft-delete)**.
-    * **Phản hồi 409 Conflict & Hộp thoại Xác nhận Huỷ Ca**: Backend đếm chính xác số lượng ca làm việc bị ảnh hưởng và trả về mã lỗi `409 Conflict` kèm thông điệp cảnh báo rõ ràng: *"Đã có X ca được xếp trong lịch làm việc. Nếu xoá, toàn bộ các ca xếp này sẽ bị xoá vĩnh viễn khỏi lịch xếp ca."*
-    * **Xoá triệt để (Hard Delete Cascade)**: Khi người dùng đồng ý xác nhận, hệ thống xoá sạch toàn bộ các bản ghi phân công (`ShiftAssignment`), định biên (`StaffingRule`), ngoại lệ (`StaffingOverride`) và xoá đứt điểm ca làm mẫu/bảng cấu hình khỏi cơ sở dữ liệu (`prisma.shiftTemplate.delete`).
+  * **Cơ Chế Bảo Tồn Lịch Sử Cho Lịch Xếp Ca & Làm Sạch Tương Lai (Historical Shift Preservation & Safe Cleanup)**:
+    * **Bảo tồn tuyệt đối ca làm việc quá khứ**: Khi xoá một Cửa hàng (`Store`), xoá một Bảng cấu hình ca (`ShiftConfigPeriod`), hoặc xoá một Ca làm việc mẫu (`ShiftTemplate`), toàn bộ các ca làm việc trong quá khứ đã có nhân viên làm việc (`date <= todayDate && employeeId !== null`) **BẮT BUỘC ĐƯỢC BẢO TỒN NGUYÊN VẸN** trên cả **Lịch xếp ca** (`/lich-xep-ca`) và **Bảng tổng hợp giờ làm thực tế của nhân viên** (`/nhan-vien`).
+    * **Làm sạch tự động các ca tương lai & slot trống**: Các ca làm việc ở tương lai (`date > todayDate`) hoặc các vị trí ca chưa có nhân viên nhận (`employeeId: null`) thuộc cửa hàng/bảng cấu hình/ca bị xoá sẽ được tự động làm sạch triệt để khỏi hệ thống để không lưu lại ca rác hoặc lỗi ca vô hình trong tương lai.
+    * **Tách rời liên kết bảng cấu hình (Decoupling on Period Delete)**: Khi một bảng cấu hình ca bị xoá, các ca mẫu (`ShiftTemplate`) đã có phân công trong quá khứ được hệ thống tự động ngắt liên kết (`periodId = null, isActive = false`). Nhờ đó, việc xoá bảng cấu hình không bị cascade xoá mất ca làm lịch sử hay ca làm việc của nhân viên trong database.
+    * **Hiển thị thông minh trên Lịch Xếp Ca (`buildAssignmentSlots`)**:
+      * Đối với các ca làm hoặc cửa hàng đã ngừng hoạt động/lịch sử (`isActive: false`): hệ thống chỉ hiển thị đúng các vị trí slot thực tế đã có nhân viên được phân công trên các ngày diễn ra ca đó, hoàn toàn không sinh thêm các ô trống (ghost unfilled slots) hay cảnh báo thiếu người không cần thiết.
+      * Cửa hàng đã ngừng hoạt động nhưng có dữ liệu lịch sử trong khoảng thời gian đang xem vẫn hiển thị trên Lịch xếp ca kèm nhãn nhận diện `(Đã ngừng HĐ)`.
+      * Ca làm việc đã xoá thuộc về quá khứ hiển thị trên Lịch xếp ca kèm nhãn nhận diện `Lịch sử`.
+    * **Cơ chế điều chỉnh/xoá lịch sử thủ công**: Việc xoá hoặc điều chỉnh ca làm trong quá khứ tuyệt đối không được thực hiện gián tiếp thông qua việc xoá cửa hàng hay xoá cấu hình ca. Nếu người dùng muốn sửa đổi hay xoá ca trong quá khứ, bắt buộc phải sang trực tiếp tab **Lịch xếp ca**, thao tác thủ công trên từng ca và phải có quyền chỉnh sửa lịch sử (`EDIT_PAST` hoặc vai trò `ADMIN` / `OWNER`).
     * **Thu hẹp khoảng ngày bảng cấu hình (Period Date Range Shrinking)**: Khi người dùng chỉnh sửa ngày bắt đầu hoặc kết thúc của bảng cấu hình ca khiến các ca đã xếp rơi ra ngoài phạm vi mới (`PUT /api/shift-config-periods/[id]`), hệ thống kiểm tra và cảnh báo số lượng ca bị mồ côi (`orphanedAssignmentsCount`) kèm danh sách ngày cụ thể bị cắt bỏ. Chỉ khi người dùng xác nhận đồng ý (`confirmDeleteAssignments: true`), hệ thống mới dọn dẹp các ca ngoài phạm vi và cập nhật khoảng ngày mới.
     * **Kiểm soát quyền sửa quá khứ trên Bảng cấu hình ca**: Khi người dùng không có quyền `EDIT_PAST` (`Chỉnh sửa lịch sử ca làm`) thực hiện chỉnh sửa khoảng ngày chạm vào các ngày trước ngày hiện tại (`< today`) và bấm **"Lưu thay đổi"**, bảng chỉnh sửa khoảng ngày lập tức chuyển đổi thành bảng thông báo lỗi chuyên biệt: *"Lưu không thành công vì bạn không có quyền chỉnh sửa bảng cấu hình ca trong quá khứ."* kèm nút **"Đóng"** duy nhất để người dùng đóng bảng.
-    * **Triệt tiêu hoàn toàn lỗi "ca vô hình"**: Không còn tình trạng ca bị gắn cờ `isActive: false` nhưng dữ liệu phân công cũ vẫn trỏ tới ca đó gây lệch số giờ làm thực tế và xung đột giờ với các ca mới.
 * **Quy tắc Định biên & Ngoại lệ**:
   * `StaffingRule`: Số lượng nhân sự tối thiểu của từng ca theo các thứ trong tuần (Thứ 2 -> Chủ Nhật).
   * `StaffingOverride`: Tăng cường định biên cho các dịp khuyến mãi Black Friday, Tết, Khai trương... hỗ trợ áp dụng nhanh cho toàn bộ đợt hoặc từng ngày trong đợt.
@@ -413,7 +422,22 @@
   * Tránh xung đột ca: Không xếp 2 ca đè giờ nhau hoặc 2 ca liên tiếp thiếu thời gian nghỉ tối thiểu (ví dụ: làm ca đêm hôm trước không được xếp ca sáng sớm hôm sau).
   * Đảm bảo đủ định biên nhân sự của cửa hàng.
 * **Vận hành Ca thực tế**:
-  * **Tăng ca (`ShiftOvertime`)**: Đăng ký và duyệt làm thêm giờ kèm hệ số lương.
+  * **Điều chỉnh giờ làm: Tăng ca & Giảm trừ giờ (`ShiftOvertime`)**:
+    * **Hỗ trợ 2 chiều linh hoạt**:
+      * 🟢 **Tăng ca (+)**: Đăng ký làm thêm giờ, hỗ trợ ca ngoài định mức (+0.5h, +1h, +1.5h, +2h, +3h...).
+      * 🔴 **Giảm trừ giờ làm (-)**: Trừ bớt giờ làm của nhân viên do đi trễ, về sớm, hoặc nhân viên xin làm ít giờ hơn (ví dụ: ca chuẩn 3 tiếng nhưng xin làm 2 tiếng -> hệ thống ghi nhận -1.0h).
+    * **Giao diện Modal Điều chỉnh Thông minh (`OvertimeModal`)**:
+      * **Bộ chọn dạng Segmented Control**: 2 tab riêng biệt `[+ Tăng ca]` (xanh lục) và `[- Trừ giờ]` (đỏ rose).
+      * **Tự động nhận diện dấu âm**: Nếu người dùng gõ trực tiếp `-1` hoặc `-0.5` vào ô nhập, hệ thống tự động nhận diện và chuyển sang tab "Trừ giờ" mà không bị báo lỗi.
+      * **Giao diện Tối giản & Tập trung**: Người dùng nhập trực tiếp số giờ cần điều chỉnh, loại bỏ các nút chọn nhanh để tránh rối mắt; ô nhập số giờ hỗ trợ định dạng số thập phân (bước nhảy `0.25h`), tự động nhận diện dấu âm/dương.
+      * **Khung Xem trước Kết quả Tính công Trực quan (Live Preview)**: Hiển thị ngay công thức: `Ca chuẩn: X giờ` → `Điều chỉnh: ±Y giờ` → `Giờ thực tế tính công: Z giờ`.
+    * **Hiển thị Trực quan trên Lịch Xếp ca (`ScheduleCalendar`)**:
+      * Sử dụng phong cách chữ nghiêng nét mỏng tinh tế (`text-[11px] italic text-slate-500 dark:text-neutral-300`), không chiếm diện tích ô ca và giữ bố cục lịch nhỏ gọn:
+        * Giờ tăng ca (+): `Nguyễn Văn A +1.5h` (chữ nghiêng xám slate thanh mảnh).
+        * Giờ giảm trừ (-): `Trần Thị B ` kèm `-1h` đỏ rose (`text-rose-600 dark:text-rose-400`, chữ nghiêng nét mỏng) để nhận diện nhanh trường hợp đi trễ / về sớm.
+      * Thao tác Quản trị: Rê chuột (`hover`) lên hàng để hiển thị icon sửa (cây bút) và xoá (dấu x) nhanh chóng.
+    * **Đồng bộ Bảng Tổng hợp Công & File Excel**:
+      * Tự động cộng/trừ đại số vào tổng giờ làm của nhân viên (`totalHours = actualHours + overtimeHours`), đảm bảo số liệu tính lương luôn chính xác 100%.
   * **Ghi nhận Vi phạm (`ShiftFault`)**: Ghi nhận đi trễ, về sớm, vắng mặt, số phút trễ, trừ điểm thi đua / tiền phạt.
   * **Ghi chú ngày (`ScheduleDayNote`)**: Tạo ghi chú nhắc việc trên từng ngày:
     * **Mặc định không có màu**: Ghi chú mới hoặc chưa chọn màu mặc định là "Không màu" (trong suốt), không làm đổi màu nền của cột ngày và ô ca làm việc.
@@ -458,14 +482,28 @@
   * Dữ liệu chủng loại / chất liệu / thương hiệu tự động đồng bộ và lưu trữ vào CSDL.
 * **Quy tắc tạo sản phẩm**:
   * Không gán Nhà sản xuất ở bước tạo sản phẩm (NSX chỉ được gán khi tạo Đơn đặt xưởng PO ở Tab Nhập hàng).
-* **Thuật toán Sinh mã SKU Thông minh Chuẩn 8 ký tự (`sku-engine.ts`)**:
-  * Cấu trúc: `[Ký tự Chủng loại (1)][Ký tự Chất liệu (1)][2 số Mã Tên SP (ngẫu nhiên)][2 số Mã Màu (ngẫu nhiên/chuẩn)][2 số Mã Size (tái sử dụng)]` = **8 ký tự**.
-  * Ví dụ: Chủng loại Áo (`V`), Chất liệu Thun giấy (`X`), Tên SP Dak rad (Mã `01`), Màu Vàng (`06`), Size XL (`05`) -> SKU: **`VX010605`**.
-  * Biến thể Màu Vàng - Size L (`04`) -> SKU: **`VX010604`**.
-  * Biến thể Màu Trắng (`01`) - Size XL (`05`) -> SKU: **`VX010105`**.
-  * Mã gốc gom cụm theo Màu (Base SKU): Lấy 6 ký tự đầu (`VX0106` + `xx`) để phân tách các màu thành từng cụm dòng độc lập trên bảng danh sách.
+* **Thuật toán Sinh mã SKU Động Đa Tầng (Dynamic 4 – 10 Ký tự) (`sku-engine.ts`)**:
+  * **Cấu trúc linh hoạt theo số lượng nhóm phân loại (0 đến 3 nhóm)**:
+    * **Mã gốc sản phẩm (Base SKU - 4 ký tự)**: `[Ký tự Chủng loại (1)][Ký tự Chất liệu/Nguyên liệu (1)][2 ký tự Mã Dòng SP (ItemCode 01..99, mở rộng Alphanumeric A0..ZZ - dung lượng 1.296 mẫu/chủng loại)]`.
+    * **0 nhóm phân loại (Sản phẩm đơn, không biến thể)**: Mã SKU = **4 ký tự** (VD: `AD01`).
+    * **1 nhóm phân loại (VD: Màu sắc)**: Mã SKU = 4 + 2 = **6 ký tự** (VD: `AD0101`, `AD0102`).
+    * **2 nhóm phân loại (VD: Màu sắc + Size)**: Mã SKU = 4 + 2 + 2 = **8 ký tự** (VD: `AD010102`, `AD010203`).
+    * **3 nhóm phân loại (VD: Màu sắc + Size + Chất liệu)**: Mã SKU = 4 + 2 + 2 + 2 = **10 ký tự** (VD: `AD01010201`).
+  * **Cơ chế Phân loại Động & Khởi tạo Sạch tại Modal Thêm Sản phẩm**:
+    * **Khởi tạo trống hoàn toàn**: Không nạp bất kỳ nhóm phân loại mẫu hay chip mẫu nào (như Đen, Trắng, S, M, L...). Mỗi khi mở modal thêm sản phẩm mới, danh sách phân loại luôn bắt đầu trống để người dùng tự do nhập theo đặc thù sản phẩm.
+    * Cho phép thêm **tối đa 3 nhóm phân loại** (người dùng tự đặt tên nhóm như Màu sắc, Kích thước, Chất liệu, Dung tích, Hương vị...).
+    * **Không giới hạn** số lượng phân loại con trong từng nhóm. Nhập đến đâu sinh chip trực tiếp đến đó kèm nút sửa và xóa nhanh.
+    * Tự động tính toán ma trận tổ hợp (Cartesian Product) $N_1 \times N_2 \times N_3$ và hiển thị Bảng xem trước biến thể SKU kèm độ dài (4 – 10 ký tự) và Barcode theo thời gian thực.
+  * **Mã gốc gom cụm theo Màu (Base SKU)**: Lấy 6 ký tự đầu (`VX0106` + `xx`) để phân tách các màu thành từng cụm dòng độc lập trên bảng danh sách.
 * **Thuật toán Sinh mã Barcode EAN-8**:
   * Cấu trúc: `[3 số Mã NSX/Prefix][4 số Thứ tự Sản phẩm][1 số Checksum EAN-8]`.
+* **Cơ chế Thiết lập Giá Khi Tạo Sản Phẩm Mới (Dual Pricing Modes)**:
+  * Modal **"Thêm sản phẩm mới" (`showAddModal`)** trang bị bộ chuyển đổi 2 chế độ:
+    * **Chế độ 1: ✍️ Tự nhập giá ngay (`MANUAL`)**: Người dùng tự nhập Giá vốn cơ sở (VNĐ) và Giá bán dự kiến (VNĐ). Người dùng có thể để trống hoặc bằng 0 nếu chưa muốn định giá ngay.
+    * **Chế độ 2: 🤖 Tự động tính từ đơn NSX (`AUTO_FROM_PO`)**: Khởi tạo giá vốn và giá bán bằng 0 kèm nhãn trạng thái `Chờ đơn NSX định giá`. Khi tạo phiếu đặt NSX (PO) ở Tab Nhập hàng, hệ thống sẽ bóc tách chi phí và tính toán giá bán gợi ý để người dùng 1-click áp dụng.
+  * **Hiển thị Trạng thái Giá Thông Minh trên Bảng Sản Phẩm**:
+    * Đối với cụm sản phẩm chưa có giá bán (hoặc đang chọn tự động tính từ PO), cột Giá bán hiển thị huy hiệu hổ phách: `Chờ đơn NSX định giá`.
+    * Đối với từng biến thể SKU con trong bảng chi tiết (Accordion), hiển thị nhãn `Chờ đơn NSX` thay vì hiển thị số 0 đ.
 * **Quản lý Dòng sản phẩm & Cụm Màu (Grouped by Color Cluster)**:
   * Khi tạo một sản phẩm có nhiều màu (VD: 3 màu Vàng, Trắng, Đen), hệ thống tự động tách thành **3 cụm dòng độc lập** tương ứng với 3 màu đó.
   * Tất cả các size trong cùng một cụm màu có **trùng 6 ký tự đầu** (VD: cụm Vàng `VX0106xx`, cụm Trắng `VX0101xx`, cụm Đen `VX0102xx`).
@@ -484,6 +522,144 @@
   * Tự động cộng dồn số lượng thực nhận sau khi hoàn tất kiểm tra QC (QC Pass) từ Tab Nhập hàng.
   * Cảnh báo tồn kho dưới mức an toàn (`minStock` $\le 5$ hoặc hết hàng $= 0$).
   * Thanh tìm kiếm quét nhanh mã vạch Barcode EAN-8 hoặc mã SKU để tra cứu tức thì.
+
+### 9.4. Quản lý Bộ sưu tập / Mùa vụ (Product Collections & Seasons)
+* **Mục đích**: Phân loại và gom nhóm sản phẩm theo các chiến dịch ra mắt, mùa vụ kinh doanh (ví dụ: "Thu Đông 2026", "Summer Vibes", "Xuân Hè", "Đồ ngủ mặc nhà"...).
+* **Quy tắc Mã định danh Thông minh `/[Chữ][Số][Số]` (Smart Collection Code)**:
+  * Cấu trúc: Bắt đầu bằng dấu `/`, tiếp theo là 1 chữ cái in hoa ngẫu nhiên (`A-Z`) và 2 chữ số ngẫu nhiên (`00-99`) (ví dụ: `/A01`, `/B42`, `/T26`, `/X99`).
+  * Đảm bảo duy nhất không trùng lặp trong doanh nghiệp. Hỗ trợ nút "Đổi mã" (re-roll) sinh ngẫu nhiên mã khác.
+  * **Đột phá UX tìm kiếm**: Khi người dùng gõ `/` vào ô tìm kiếm, hệ thống nhận diện ngay là đang tìm kiếm theo Bộ sưu tập/Mùa vụ và hiển thị tất cả sản phẩm thuộc BST mà không trùng lẫn với mã SKU sản phẩm. Khi gõ mã cụ thể (ví dụ `/A01`) hoặc tên BST, hệ thống lọc tức thì chính xác các sản phẩm tương ứng.
+* **Độc lập với mã SKU**: Không ghép mã BST vào mã SKU của sản phẩm (giữ nguyên cấu trúc mã SKU 8 ký tự).
+* **Phạm vi áp dụng & Tương tác**:
+  * **Modal "Thêm sản phẩm mới"**: Chọn BST từ dropdown hoặc bấm `+ Thêm mới BST` để tạo nhanh với mã tự sinh; cho phép Sửa (Pencil) và Xóa (Trash2) BST trực tiếp trong dropdown.
+  * **Modal "Chỉnh sửa cụm" & "Chỉnh sửa biến thể"**: Bổ sung trường chọn BST để gán hoặc thay đổi BST cho toàn bộ cụm sản phẩm hoặc từng biến thể.
+  * **Bộ lọc Toolbar**: Dropdown lọc theo BST `-- Tất cả bộ sưu tập --` song song với bộ lọc Chủng loại trong Tab Sản phẩm.
+  * **Hiển thị Badge**: Hiển thị badge BST đẹp mắt dạng `[/A01] Thu Đông 2026` ngay dưới tên dòng sản phẩm ở cả Tab Sản phẩm và Tab Tồn kho.
+
+### 9.5. Công Cụ Định Giá Bán Tự Động & Bóc Tách Chi Phí Đa Kênh (Smart Product Pricing Engine)
+* **Mục đích**: Tự động tính toán mức giá bán niêm yết tối ưu cho từng kênh phân phối (Sàn TMĐT Shopee, TikTok Shop, Lazada vs Ngoại sàn POS Cửa hàng, Website, Facebook, Zalo) dựa trên cấu trúc bóc tách chi phí thực tế và % lợi nhuận mong muốn, đồng thời bảo đảm giá niêm yết ổn định không bị thay đổi liên tục khi giá nhập qua các lô hàng khác nhau có biến động.
+* **1. Phân loại Cấu thành Chi phí (Cost Breakdown Structure)**:
+  * **Sản phẩm Tự sản xuất / Gia công (`MANUFACTURED`)**:
+    * Chi phí nguyên phụ liệu (`rawMaterialCost` - vải chính, vải lót, chỉ may, nút, phụ kiện,...).
+    * Tiền công gia công (`manufacturingCost` - công cắt, may, in, thêu, hoàn thiện sản phẩm).
+    * Cước vận chuyển về kho (`shippingCost` - vận chuyển nguyên phụ liệu hoặc thành phẩm từ xưởng).
+    * Chi phí bao bì, nhãn mác (`packagingCost` - túi zip, hộp carton, thẻ bài/tag, tem phụ).
+    * Chi phí phát sinh / hao hụt (`otherCost`).
+    * $\Rightarrow$ **Giá vốn cơ sở (Base Cost)** = `rawMaterialCost + manufacturingCost + shippingCost + packagingCost + otherCost`.
+  * **Sản phẩm Nhập sẵn / Thương mại (`PURCHASED`)**:
+    * Giá nhập hàng gốc từ xưởng / nhà cung cấp (`importPrice`).
+    * Cước vận chuyển về kho (`shippingCost`).
+    * Chi phí bao bì, tem phụ (`packagingCost`).
+    * Chi phí khác (`otherCost`).
+    * $\Rightarrow$ **Giá vốn cơ sở (Base Cost)** = `importPrice + shippingCost + packagingCost + otherCost`.
+* **2. Cơ chế Ổn Định Giá & Xử lý Biến động Lô Hàng (Multi-Batch Smoothing)**:
+  * **Vấn đề thực tế**: Mỗi đợt đặt xưởng hoặc nhập hàng (`FactoryOrder`) có thể có đơn giá khác nhau (do giá nguyên liệu biến động theo mùa, số lượng đặt hàng khác nhau), nhưng giá bán sản phẩm niêm yết cho khách hàng không được phép thay đổi liên tục để giữ uy tín thương hiệu và tuân thủ chính sách sàn.
+  * **Giải pháp ApexFlow**:
+    * Tự động liên kết và truy vấn lịch sử toàn bộ các lô hàng xưởng (`FactoryOrder` / `FactoryOrderItem`) đã nhập kho của sản phẩm/SKU.
+    * Thống kê: Tổng số lượng nhập, tổng chi phí, Đơn giá lô gần nhất, Đơn giá lô cao nhất / thấp nhất.
+    * Tự động tính **Giá Vốn Bình Quân Gia Quyền (Weighted Average Cost - WAC)**:
+      $$\bar{C} = \frac{\sum (\text{Số lượng nhập}_i \times \text{Đơn giá lô}_i)}{\sum \text{Số lượng nhập}_i}$$
+    * **Bộ chọn cơ sở giá vốn (Cost Baseline Strategy Selector)**:
+      1. *Định mức cấu thành hiện tại (Current BOM Breakdown)*.
+      2. *⭐ Giá vốn bình quân các lô (Weighted Average Batch Cost)* [Khuyên dùng để giữ giá niêm yết ổn định].
+      3. *Giá vốn lô gần nhất (Latest Batch Cost)*.
+* **3. Quy tắc Vàng: Chi phí sàn theo % luôn nhân với GIÁ BÁN ($P$), KHÔNG nhân với Giá Vốn ($C$)**:
+  * Các loại phí sàn (Phí cố định 16%-18%, Phí xử lý giao dịch 5%-6%, Thuế GTGT 1%, Thuế TNCN 0.5%, Voucher Xtra) đều bị sàn TMĐT khấu trừ trực tiếp trên Doanh số bán ra ($P$).
+  * **Phương trình cân bằng dòng tiền**:
+    $$P = C + F_{\text{fixed}} + (r_{\text{channel}} + r_{\text{ops}}) \times P + r_{\text{profit}} \times P$$
+  * **Công thức toán tính Giá bán đề xuất**:
+    * **Chế độ 1: % Lợi nhuận trên Giá Bán (Margin $r_{\text{profit}}$)** [Chuẩn tài chính & E-commerce]:
+      $$P = \frac{C + F_{\text{fixed}}}{1 - (r_{\text{channel}} + r_{\text{ops}} + r_{\text{profit}})}$$
+    * **Chế độ 2: % Lợi nhuận trên Giá Vốn (Markup $m_{\text{profit}}$)** [Buôn sỉ / Bán lẻ truyền thống]:
+      $$P = \frac{C \times (1 + m_{\text{profit}}) + F_{\text{fixed}}}{1 - (r_{\text{channel}} + r_{\text{ops}})}$$
+* **4. Định giá Đa Kênh (Sàn TMĐT vs Ngoại Sàn)**:
+  * **Ngoại sàn (Cửa hàng POS, Website, Zalo, Facebook)**:
+    * Phí sàn = `0đ`.
+    * Phí giao dịch / thanh toán = `0%` (hoặc phí quẹt thẻ POS nếu có).
+    * Thuế = Kê khai riêng theo Thông tư 40/2021/TT-BTC nếu có cấu hình.
+    * $\to$ Hệ thống tính ra mức giá bán cạnh tranh nhất để đạt cùng mức % lợi nhuận mong muốn.
+  * **Sàn TMĐT (Shopee Thường, Shopee Mall, TikTok Shop, Lazada)**:
+    * Tự động lấy cấu hình phí sàn thực tế từ `ChannelFeeConfig` của doanh nghiệp (Shopee Mall: 18% cố định + 6% GD + 1.5% thuế + 2.700đ PiShip + 3.000đ hạ tầng; Shopee Thường: 16% cố định + 6% GD + 1.5% thuế + PiShip + hạ tầng; TikTok Shop: 10% cố định + 5% GD + 1.5% thuế).
+    * Tự động bù đắp toàn bộ phí sàn vào giá bán để lợi nhuận thực nhận về ví đạt chuẩn xác 100% mục tiêu.
+* **5. Quy tắc Làm tròn Giá bán (Retail Pricing Psychology)**:
+  * Hỗ trợ 4 chế độ làm tròn:
+    * Làm tròn đến 1.000đ (vd: `250.000đ`).
+    * Làm tròn đến 5.000đ (vd: `255.000đ`).
+    * Làm tròn đến 10.000đ (vd: `260.000đ`).
+    * Giá tâm lý đuôi 9 (Charm Pricing: `199.000đ`, `249.000đ`, `299.000đ`, `349.000đ`...).
+* **6. Giao diện & Luồng Định Giá Bán Tự Động Từ Nhập Hàng Đến Bán Hàng**:
+  * **Bước 1: Cấu hình Chi phí Vận hành Cố định tại Tab Chi phí (`/app/[companyId]/tai-chinh?tab=chi-phi`)**:
+    * Thẻ **"Cấu hình Chi phí Vận hành Cố định & Định biên Phân bổ" (`FixedCostConfigCard`)**:
+      * Cho phép nhập các chi phí cố định thực tế hàng tháng:
+        * 🏢 Tiền thuê mặt bằng / Cửa hàng (`rentCost`).
+        * 👥 Quỹ lương nhân sự cố định (`payrollCost`).
+        * ⚡ Tiền điện, nước, internet (`utilitiesCost`).
+        * 📦 Tiền thuê kho bãi (`warehouseCost`).
+        * 💼 Chi phí cố định khác / Hành chính (`otherCost`).
+      * Nhập **Sản lượng bán dự kiến hàng tháng (`estimatedMonthlySales`)** (mặc định 1.000 sản phẩm/tháng).
+      * Hệ thống tự động tính ra **Chi phí cố định phân bổ trên từng sản phẩm**:
+        $$F_{\text{fixed}} = \frac{\text{Tổng chi phí cố định hàng tháng}}{\text{Sản lượng bán dự kiến hàng tháng}}$$
+        *(Ví dụ: 30.000.000đ chi phí / 1.000 sản phẩm = +30.000đ/cái)*.
+  * **Bước 2: Bóc tách Chi phí & Định Giá Gợi Ý Tự Động Theo Từng Cụm Sản Phẩm (Mã 5 Ký Tự Đầu) Khi Đặt Xưởng (Tab Nhập hàng)**:
+    * Khi bấm **"+ Tạo đơn đặt xưởng" (`showAddPoModal`)**:
+      * **1. Cơ chế Phân cụm Sản phẩm Tự động theo Mã 5 ký tự đầu**:
+        * Mỗi cụm đại diện cho 1 sản phẩm chính (cùng 5 ký tự đầu của SKU, ví dụ cụm `IX600` cho tất cả biến thể của sản phẩm *Dak red*).
+        * Khi người dùng thêm dòng biến thể mới và nhập/chọn một mã SKU có 5 ký tự đầu khác (hoặc sản phẩm khác), hệ thống **tự động tách thành một cụm sản phẩm riêng biệt**.
+        * Cho phép thêm nhiều biến thể vào cùng một cụm thông qua nút **`[+ Thêm biến thể SKU]`** hoặc tạo sản phẩm mới thông qua **`[+ Thêm sản phẩm mới vào đơn]`**.
+      * **2. Tối ưu Giao diện Bảng Biến Thể & Định Dạng Tone Xám Trung Tính (Neutral Charcoal UI)**:
+        * Khi chọn sản phẩm từ danh mục, hệ thống tự động nhận diện Màu sắc và Kích thước, hiển thị dạng badge gọn gàng (`Màu: Vàng`, `Size: L`), loại bỏ hoàn toàn các ô input nhập liệu màu/size rườm rà.
+        * **Cột Đơn giá vốn/cái không nhập liệu (Read-only)**: Người dùng chỉ nhập ô **Tổng tiền nhập** cho từng dòng biến thể (hoặc nhập giá gộp nguyên chiếc cả cụm), hệ thống tự động tính toán và hiển thị đơn giá vốn/cái ở dạng văn bản chỉ đọc tinh tế kèm nhãn `Tự chia/cái`.
+        * **Chuẩn hóa Tone Màu Xám Trung Tính (Neutral Charcoal Palette)**:
+          * Toàn bộ hiệu ứng làm mờ và lớp phủ backdrop modal trên toàn hệ thống chuyển sang `bg-black/75 backdrop-blur-md` loại bỏ hoàn toàn ánh xanh lam (bluish tint) của Tailwind Slate/Indigo.
+          * Bảng danh sách, viền, thẻ cụm dùng dải màu xám trung tính (`border-neutral-200 dark:border-neutral-800`, `bg-neutral-100/90 dark:bg-[#202025]`, `bg-[#151518]`).
+        * **Ẩn Chữ Ghi Chú Dài & Tích Hợp Icon Dấu Chấm Than Siêu Nhanh (`FastInfoTooltip`)**:
+          * Loại bỏ các đoạn văn bản hướng dẫn dài chiếm diện tích tại tiêu đề modal, tiêu đề bảng, ghi chú cột và khu vực bóc tách chi phí.
+          * Chuyển toàn bộ ghi chú chức năng thành icon dấu chấm than `(!)` (`AlertCircle`) với con trỏ bàn tay (`cursor-pointer`).
+          * **Cơ chế Nổi Tuyệt Đối (React Portal & Viewport Clamping)**: Tooltip được render trực tiếp vào `document.body` qua `createPortal` với tọa độ tính toán động `position: fixed`, hoàn toàn không bị cắt (clip) bởi các thẻ cha có `overflow: hidden` hay `overflow: auto/scroll`.
+          * **Tính toán chống tràn màn hình & Tự động lật hướng**: Tính toán vị trí theo thời gian thực: tự động lật hướng lên/xuống nếu sát mép trên/dưới; tự động ép lề trái/phải (`clamping`) khi icon nằm sát cạnh màn hình để hộp thông tin luôn hiển thị 100% trọn vẹn, không bao giờ bị che khuất.
+          * **Độ rộng thích ứng & Xuống dòng linh hoạt**: Độ rộng tự co giãn linh hoạt (`w-auto max-w-[min(340px,calc(100vw-32px))] sm:max-w-[400px] whitespace-normal break-words`), câu ngắn giữ nguyên 1 dòng, câu dài tự động xuống hàng êm ái, dễ đọc trên mọi kích thước trình duyệt.
+        * **Mở Rộng Không Gian Modal Trên Màn Hình Lớn & Thanh Cuộn Ngang Thông Minh**:
+          * Modal tạo đơn NSX và chi tiết lô hàng mở rộng linh hoạt theo màn hình (`w-full max-w-4xl lg:max-w-5xl xl:max-w-6xl 2xl:max-w-7xl`), giúp bảng biến thể hiển thị đầy đủ 100% dữ liệu và nút bấm trên màn hình lớn mà không bị ép hẹp.
+          * **Thanh Cuộn Ngang Chuẩn Xác Trên Màn Hình Nhỏ (`table-scrollbar`)**: 
+            * Thiết lập `min-w-[780px]` cho bảng để giữ trọn vẹn khoảng cách và nội dung các cột khi cửa sổ trình duyệt bị thu hẹp.
+            * Thay thế cơ chế `transparent` cũ bằng thanh cuộn 8px có track và thumb hiển thị rõ ràng (`rgba(161, 161, 170, 0.5)`).
+            * Khi người dùng rê chuột vào bảng hoặc hàng sản phẩm (`onMouseEnter`), thanh trượt ngang lập tức phát sáng nổi bật (`table-scrollbar-hovered`), giúp người dùng nhận biết tức thì và thao tác cuộn mượt mà. Kèm theo dòng chỉ báo `(↔ Cuộn ngang để xem đủ cột)` tinh tế trên màn hình nhỏ.
+        * **Bảng Biến Thể Căn Chỉnh Dọc Ngang Chuẩn Xác & Đồng Bộ Chiều Cao**:
+          * Toàn bộ ô bảng (`th`, `td`) căn giữa trục dọc (`align-middle`), tiêu đề chống tràn chữ (`whitespace-nowrap`), chiều cao các ô nhập liệu và hộp hiển thị đơn giá vốn đồng bộ chính xác 32px (`h-8`).
+          * Cột Đơn giá vốn/cái tự động tính (không cho nhập tay, bỏ chữ phụ bên dưới để giữ độ cao hàng đồng đều tuyệt đối).
+        * **Ô Tìm Kiếm Sản Phẩm Thông Minh & Gợi Ý Biến Thể Như Google (`ProductSearchCombobox`)**:
+          * Thay thế thẻ `<Select>` tĩnh bằng component tìm kiếm thông minh tái sử dụng chuẩn mực (`src/components/products/product-search-combobox.tsx`).
+          * **Cơ chế gợi ý thời gian thực như Google**:
+            * Khi click vào ô: Dropdown lập tức mở ra danh sách gợi ý phía dưới với độ trễ 0ms.
+            * Nhập đến đâu gợi ý đến đó: Tìm kiếm tức thì theo **Tên sản phẩm**, **Màu sắc** hoặc **Mã SKU**, hỗ trợ chuẩn hóa tiếng Việt không dấu (`removeVietnameseTones`) lẫn có dấu.
+          * **Gợi ý ngữ cảnh thông minh (Context-Aware Variant Suggestions)**:
+            * Khi người dùng đã chọn sản phẩm A ở một ô trong cụm, khi click vào các ô tiếp theo trong cùng cụm, hệ thống tự động ưu tiên đưa toàn bộ các **biến thể còn lại của sản phẩm A** lên đầu bảng gợi ý kèm nhãn `✨ Biến thể cùng sản phẩm (Tên SP)`.
+            * Các biến thể đã chọn trong cụm được đánh dấu `Đã thêm` để người dùng không chọn trùng hoặc nhanh chóng chọn nốt các size/màu còn thiếu trong 1 click.
+          * **Trải nghiệm hiển thị cao cấp & Không bị che khuất**:
+            * Render qua `createPortal(..., document.body)` với tọa độ `position: fixed` và `z-[99999]`, hoàn toàn không bị tràn hay cắt (clip) bởi `overflow-x-auto` của bảng.
+            * Tự động lật hướng lên/xuống nếu sát mép màn hình, tự động ép lề tránh tràn biên.
+            * Hỗ trợ điều hướng bàn phím đầy đủ (`ArrowUp`, `ArrowDown`, `Enter`, `Escape`), có nút `x` xóa nhanh để tìm sản phẩm khác.
+            * **Mẫu dùng chung (Reusable Pattern)**: Được đóng gói độc lập để tái sử dụng trên toàn hệ thống (Bán hàng POS, Tạo đơn xưởng PO, Nhập hàng, Kiểm kho).
+        * Trang bị thanh công cụ phân bổ nhanh: *Nhập giá gộp nguyên chiếc cho cả cụm (áp dụng khi NSX báo 1 giá chung cho cả cụm nhiều màu/size)* kèm nút `[Chia đều]`.
+      * **3. Bóc tách Chi phí Tùy chỉnh Linh hoạt (Dynamic Custom Costs - Hàng Ngang Đầy Đủ)**:
+        * Không chia cứng 2 nút "Hàng nhập sẵn" hay "Tự sản xuất/gia công", mà cung cấp mô hình linh hoạt 100%:
+        * Bên dưới mỗi cụm sản phẩm có khu vực **"Bóc tách chi phí & Phí phát sinh"** với nút **`[+ Thêm chi phí]`** và tooltip giải thích cách bóc tách nguyên phụ liệu & gia công.
+        * **Mỗi chi phí chiếm trọn vẹn 1 hàng ngang (100% width)**: Ô tên chi phí mở rộng tối đa (`flex-1 min-w-0`) giúp hiển thị và nhập thoải mái các tên chi phí dài (vải chính cotton 100%, tiền công may hoàn thiện, in ấn lụa 2 mặt, cước vận chuyển...), ô số tiền rộng rãi dễ đọc kèm nút xóa gọn gàng.
+      * **4. Bộ Tính Toán & Định Giá Bán Gợi Ý Riêng Cho Từng Cụm Mặt Hàng**:
+        * $\text{Tổng chi phí cụm} = \sum (\text{Giá nhập các biến thể}) + \sum (\text{Chi phí tùy chỉnh trong cụm})$.
+        * $\text{Giá vốn TB / cái} = \frac{\text{Tổng chi phí cụm}}{\text{Tổng số lượng biến thể trong cụm}}$.
+        * Tự động cộng chi phí cố định phân bổ $F_{\text{fixed}}$ (mặt bằng, kho bãi, nhân sự) từ Tab Chi phí và tính theo **% Lợi nhuận kỳ vọng / giá vốn** (mặc định **30%**, kèm ghi chú *"Khuyến khích trên 30%"*):
+          * **Giá bán gợi ý POS / Web**: $P_{\text{pos}} = \frac{\bar{C} + F_{\text{fixed}}}{1 - \text{Margin}}$ (làm tròn 1.000đ).
+          * **Giá bán gợi ý Sàn TMĐT**: $P_{\text{shopee}} = \frac{\bar{C} + F_{\text{fixed}}}{1 - (\text{Phí sàn } 23.5\% + \text{Margin})}$ (bù đắp phí sàn & thuế).
+      * Khi bấm **"Tạo đơn NSX & In Tem Lô"**: Hệ thống lưu toàn bộ cấu trúc chi phí các cụm vào `FactoryOrder`, đồng thời **tự động cập nhật `costPrice` và `suggestedPrice` vào bảng `Product`** cho từng biến thể trong CSDL.
+  * **Bước 3: Hiển thị Giá Gợi Ý & Quyền Quyết Định Tuyệt Đối Tại Tab Sản Phẩm**:
+    * Loại bỏ hoàn toàn nút máy tính giá bán rời rạc trên Toolbar tab Sản phẩm để giữ thanh công cụ tối giản, tinh tế.
+    * **Tại Bảng Danh Sách Sản Phẩm (Dòng Cụm Sản phẩm & Dòng Biến thể SKU)**:
+      * Cột Giá bán hiển thị giá hiện tại, bên dưới có huy hiệu: `💡 Gợi ý: {suggestedPrice} đ` kèm nút bấm nhanh **`[✓ Dùng giá này]`**.
+      * **Nếu người dùng đồng ý**: 1-click nút `[✓ Dùng giá này]` để cập nhật ngay lập tức giá bán cho sản phẩm/biến thể.
+      * **Nếu người dùng không đồng ý**: Có toàn quyền tùy chỉnh thủ công, nhập bất kỳ giá bán nào mong muốn trong form Sửa cụm sản phẩm (`editingGroup`) hoặc Sửa biến thể (`editingVariant`).
+    * **Tại Form Sửa Sản phẩm & Biến thể**:
+      * Bên dưới ô Giá bán hiển thị khung gợi ý nổi bật: `💡 Gợi ý từ đơn NSX: {suggestedPrice} ₫` cùng nút `[Dùng giá này]` để điền nhanh nếu muốn.
 
 ---
 
@@ -553,21 +729,88 @@
   * **Nút bấm [🛒 Lên đơn Bán hàng (POS)]**:
     * Nút hành động nổi bật trên thanh công cụ của tab Đơn hàng.
     * Khi click sẽ mở trực tiếp màn hình Bán hàng (POS) ở **tab mới độc lập (`target="_blank" rel="noopener noreferrer"`)** tại địa chỉ `/pos/[companyId]`.
+  * **Quản lý Doanh thu Kép (Dual Revenue: Doanh thu Tổng GMV & Doanh thu Tiền về Net Payout)**:
+    * **Doanh thu Tổng GMV (Gross Merchandise Value)**: Tổng số tiền người mua thực trả cho đơn hàng (đã bao gồm phí ship người mua trả, sau khi trừ voucher của sàn/shop). Là thước đo quy mô doanh số bán lẻ toàn kênh.
+    * **Tách biệt Cơ chế Tính Thuế & Tiền về ở Tab Đơn hàng (`/app/[companyId]/don-hang`)**:
+      * **Đơn Bán lẻ tại Quầy (POS), Website Trực tuyến, Mạng xã hội (Facebook, Instagram, Zalo)**:
+        * **Doanh thu tiền về = Số tiền khách thanh toán (`finalAmount`)**.
+        * **Không trừ thuế (GTGT, TNCN) vào tiền về ví ở tab Đơn hàng**. Nghĩa vụ thuế được tách biệt và theo dõi chuyên biệt tại phân hệ **Tài chính > Thuế**.
+        * Hiển thị đầy đủ công thức tài chính: `Tổng tiền sản phẩm - Chiết khấu / ưu đãi giảm giá + Phí ship = Tiền khách thanh toán / Thực thu`.
+      * **Đơn Sàn TMĐT (Shopee, TikTok Shop, Lazada...)**:
+        * **Doanh thu tiền về KHÔNG PHẢI là số tiền khách thanh toán**, mà là số tiền thực tế chuyển về ví sau khi trừ các khoản phí sàn và thuế (nếu người bán ủy quyền sàn đóng thuế).
+        * Căn cứ trực tiếp theo file Excel người dùng đẩy vào:
+          * **File Bảng kê Quyết toán Shopee (`BK-PS...xlsx`)**: Cột 13 `Tổng tiền đã thanh toán` ghi nhận chính xác 100% doanh thu tiền về ví người bán thực tế sau mọi khấu trừ của sàn.
+          * **File xuất đơn giao hàng ngày (`Order.shipping...xlsx`)**: Tự động tính toán tiền về ví sau khi trừ các khoản phí sàn dựa theo cấu hình kênh (`ChannelFeeConfig`).
+        * **Nhận diện Ủy quyền Đóng thuế hay Tự đóng thuế của Đơn sàn**:
+          * **Trường hợp 1: Người bán ủy quyền cho sàn đóng thuế thay**: Trong file quyết toán Shopee đẩy lên, tại sheet *Doanh thu*, Cột 33 (*Thuế GTGT*) và Cột 34 (*Thuế TNCN*) có số tiền khấu trừ cụ thể (`vat > 0` hoặc `tncn > 0`). Khi đó, hệ thống ghi nhận sàn đã khấu trừ thuế và trừ khoản thuế này vào doanh thu tiền về ví của người bán.
+          * **Trường hợp 2: Người bán tự đóng thuế**: Trong file quyết toán Shopee đẩy lên, tại sheet *Doanh thu*, 2 cột Thuế này đều là `0đ`. Sàn không khấu trừ thuế vào tiền về ví của người bán; người bán nhận toàn bộ tiền về ví (chỉ trừ phí sàn) và tự thực hiện nghĩa vụ thuế sau này tại tab **Tài chính > Thuế**.
+    * **Công thức & Thông số Phí Sàn / Thuế Mặc định Chuẩn xác**:
+      * **Shopee Mall**:
+        * Phí cố định: `18%` / (Tổng tiền sản phẩm - Trợ giá / Mã giảm giá của shop)
+        * Phí xử lý giao dịch: `6%` / (Tổng tiền sản phẩm - Trợ giá / Mã giảm giá của shop)
+        * Thuế GTGT: `1%` / (Tổng tiền sản phẩm - Trợ giá / Mã giảm giá của shop)
+        * Thuế TNCN: `0.5%` / (Tổng tiền sản phẩm - Trợ giá / Mã giảm giá của shop)
+        * Phí Dịch Vụ Hạ tầng: `3.000đ` / đơn (Lấy từ sheet *Service Fee Details* hoặc mặc định)
+        * Phí dịch vụ PiShip (nếu tham gia): `2.700đ` / đơn (Nếu không tham gia, tính theo phí vận chuyển thực tế nhà bán chịu)
+        * Phí hoa hồng tiếp thị liên kết (Affiliate), Phí Voucher Extra (nếu có phát sinh)
+      * **Shopee Thường / Yêu thích / Yêu thích+**:
+        * Phí cố định: `16%` / (Tổng tiền sản phẩm - Trợ giá / Mã giảm giá của shop)
+        * Phí xử lý giao dịch: `6%` / (Tổng tiền sản phẩm - Trợ giá / Mã giảm giá của shop)
+        * Thuế GTGT: `1%` / (Tổng tiền sản phẩm - Trợ giá / Mã giảm giá của shop)
+        * Thuế TNCN: `0.5%` / (Tổng tiền sản phẩm - Trợ giá / Mã giảm giá của shop)
+        * Phí Dịch Vụ Hạ tầng: `3.000đ` / đơn
+        * Phí dịch vụ PiShip (nếu tham gia): `2.700đ` / đơn
+      * **Bán lẻ tại Cửa hàng (POS), Website, Mạng xã hội (Facebook, Instagram, Zalo)**:
+        * Thuế GTGT: `1%` / tiền khách thanh toán (ghi nhận báo cáo thuế riêng, không trừ tiền về)
+        * Thuế TNCN: `0.5%` / tiền khách thanh toán (ghi nhận báo cáo thuế riêng, không trừ tiền về)
+        * Phí sàn = `0đ`
+      * **TikTok Shop & Các sàn khác**: Sẵn sàng kiến trúc cơ sở dữ liệu `ChannelFeeConfig` để cấu hình mở rộng.
+    * **Chuyển giao Quản lý Cấu hình Phí sàn & Thuế**:
+      * Nút và bảng cấu hình thuế & phí sàn (`ChannelFeeConfigModal`) đã được chuyển dời hoàn toàn sang phân hệ **Tài chính > Thuế** (`/app/[companyId]/tai-chinh?tab=thue`).
+      * Hỗ trợ switch cấu hình rõ ràng cho Shopee: *"Ủy quyền cho sàn khấu trừ thuế khi thanh toán"* vs *"Nhà bán tự nộp thuế (sàn không trừ thuế)"*.
   * **Báo cáo Doanh thu Thu gọn [Chi tiết doanh thu] (Collapsible KPI & Revenue Analytics)**:
     * Mặc định thu gọn nhằm tiết kiệm không gian hiển thị cho bảng quản lý đơn hàng.
     * Nút bấm **"Chi tiết doanh thu"** hiển thị nhanh tổng thực thu (kèm icon `TrendingUp` và mũi tên đóng/mở).
     * Khi click bung ra:
-      * **Bộ thẻ KPI Tài chính**: Doanh thu thực thu, Lợi nhuận gộp & Tỷ suất lợi nhuận %, Tổng số đơn hàng & Giá trị trung bình đơn (AOV), Kênh bán hàng hiệu quả nhất.
+      * **Bộ 4 Thẻ KPI Tài chính Toàn diện**:
+        * **Tổng GMV (Khách thanh toán)**: Quy mô doanh thu gộp toàn kênh.
+        * **Doanh thu Tiền về (Thực nhận)**: Dòng tiền thực tế đổ về tài khoản doanh nghiệp.
+        * **Phí sàn & Thuế đã trừ**: Tổng chi phí nền tảng và thuế đã bị khấu trừ.
+        * **Lợi nhuận gộp (Doanh thu tiền về - Giá vốn hàng bán)** kèm tỷ suất lợi nhuận Gross Margin %.
       * **Thanh tỷ trọng Phân bổ Doanh thu Đa kênh**: Thanh progress phân tầng màu (Shopee, TikTok Shop, POS, Facebook, Website) kèm các thẻ kênh bán để lọc nhanh.
   * **Bộ lọc Đa chiều Thời gian thực**:
     * Bộ lọc thời gian nhanh: Hôm nay, 7 ngày qua, Tháng này, Tháng trước, Toàn thời gian.
     * Lọc theo Kênh bán (`channel`), Cửa hàng (`storeId`), Trạng thái đơn (`orderStatus`), Trạng thái thanh toán (`paymentStatus`).
-    * Thanh tìm kiếm nhanh theo Mã đơn, Tên khách hàng, SĐT, Mã vận đơn hoặc SKU sản phẩm.
+    * Thanh tìm kiếm nhanh theo Mã đơn, Mã đơn trả hàng (`returnOrderCode`), Đơn vị vận chuyển (`carrier`), Tên khách hàng, SĐT, Mã vận đơn hoặc SKU sản phẩm.
   * **Bảng Quản lý Đơn hàng & Modal Chi tiết Hoá đơn**:
-    * Xem đầy đủ danh sách mặt hàng trong đơn, giá bán, giá vốn, chiết khấu, khách hàng, nhân viên phụ trách.
+    * Hiển thị song song hai cột tài chính: **GMV (Khách trả)** và **Tiền về (Thực nhận)**.
+    * Đơn hàng đã qua đối soát từ Bảng kê Shopee hiển thị huy hiệu tím **"Đã đối soát ví"** (`payoutAmount` chính xác 100%).
+    * Đơn phát sinh Trả hàng / Hoàn tiền hiển thị huy hiệu đỏ **"Trả hàng"**, Mã đơn trả hàng (`returnOrderCode`) và số tiền hoàn lại (`refundAmount`).
+    * Modal xem chi tiết bóc tách toàn bộ bảng kê tài chính: Giá sản phẩm, Trợ giá shop, Phí cố định, Phí dịch vụ, Phí thanh toán, Phí hạ tầng, PiShip, Thuế GTGT, Thuế TNCN, và Hộp tổng kết Doanh thu tiền về ví.
     * Nút In hoá đơn (`window.print()`).
     * Nút Huỷ đơn hàng & Hoàn tồn kho an toàn có xác nhận.
     * Nút Xuất Excel / CSV báo cáo đơn hàng.
+  * **Cơ chế Nhập Đơn hàng từ File Excel (Shopee Native Export & Bảng kê Quyết toán Đa Sheet Shopee)**:
+    * **1. Hỗ trợ Tệp Bảng Kê Quyết Toán Shopee Đa Sheet (`BK-PS-HCM-T8.26.xlsx`)**:
+      * Tự động nhận diện cấu trúc file 4 sheet: `Doanh thu`, `Service Fee Details`, `Adjustment`, `Bao cáo doanh thu`.
+      * Bóc tách bảng phí dịch vụ hạ tầng (Phí hạ tầng 3.000đ, Voucher Xtra) từ sheet `Service Fee Details`.
+      * Đối soát chi tiết 53 cột từ sheet `Doanh thu`:
+        * Tiền về ví người bán thực tế: Cột 13 (`Tổng tiền đã thanh toán`).
+        * Nhận diện Trả hàng / Hoàn tiền: Cột 5 (`Mã yêu cầu hoàn tiền`) và Cột 15 (`Số tiền hoàn lại`).
+        * Nhận diện Đơn huỷ: Net Payout <= 0đ và Giá sản phẩm <= 0đ.
+        * Các khoản thuế GTGT (Cột 33), TNCN (Cột 34), Phí cố định (Cột 27), Phí Dịch Vụ (Cột 28), Phí xử lý giao dịch (Cột 29), PiShip (Cột 31), Đơn vị vận chuyển (Cột 45/46).
+      * **Tự động So sánh và Đối soát với Hệ thống (Intelligent Settlement Reconciliation)**:
+        * **Cập nhật đơn bị trả hàng & Mã trả hàng**: Tự động chuyển trạng thái đơn hàng sang `RETURNED` và trạng thái thanh toán sang `REFUNDED`, lưu mã yêu cầu hoàn tiền vào `returnOrderCode`, lưu số tiền hoàn vào `refundAmount`, và **tự động hoàn trả tồn kho sản phẩm về kho hàng** nếu đơn trước đó chưa ở trạng thái hoàn hủy.
+        * **Cập nhật đơn huỷ**: Tự động chuyển trạng thái đơn sang `CANCELLED` và thanh toán sang `UNPAID`, tự động hoàn trả tồn kho sản phẩm.
+        * **Cập nhật đơn hoàn thành quyết toán**: Chuyển trạng thái sang `DELIVERED` và `PAID`, cập nhật chính xác 100% doanh thu tiền về ví `payoutAmount`, phí sàn và thuế thực tế.
+        * **Đơn mới chưa có trong hệ thống**: Khởi tạo bản ghi đơn hàng mới trực tiếp từ file quyết toán, liên kết SKU sản phẩm và ghi nhận đầy đủ các thông số tài chính.
+    * **2. Tương thích File Xuất Đơn Giao Hàng Gốc từ Shopee (`Order.shipping.YYYYMMDD_YYYYMMDD.xlsx`)**:
+      * Hỗ trợ cấu trúc 62 cột xuất đơn giao hàng ngày của Shopee.
+      * Tự động gom nhóm đơn nhiều món (Multi-item Orders) theo `orderId`.
+      * Tự động tính toán trước dự kiến Phí sàn, Thuế GTGT/TNCN và Doanh thu tiền về dựa trên cấu hình phí sàn của doanh nghiệp (`ChannelFeeConfig`).
+      * Bộ lọc khử trùng lặp và cập nhật tiến trình đơn cũ: Khi người dùng xuất file hàng ngày và tải lên, hệ thống tự động nhận diện đơn đã tồn tại để cập nhật trạng thái (`orderStatus`), mã vận đơn (`trackingCode`), đơn vị vận chuyển (`carrier`), mã đơn trả hàng (`returnOrderCode`).
+      * Tự động hoàn trả kho nếu đơn chuyển sang `CANCELLED` hoặc `RETURNED`, và trừ lại kho nếu đơn khôi phục từ trạng thái huỷ.
+      * Báo cáo kết quả nhập liệu trực quan với danh sách chi tiết các đơn chuyển đổi trạng thái.
 * **Giao diện Màn hình "Bán hàng (POS)" Độc lập (`/pos/[companyId]`) - Fullscreen Dedicated POS**:
   * **Không chứa Sidebar Dashboard**: Màn hình thiết kế chuyên biệt toàn màn hình cho thu ngân / nhân viên bán lẻ đứng quầy.
   * **Thanh Header Độc lập**:
@@ -628,7 +871,119 @@
 
 ---
 
-## 11. QUY TẮC DUY TRÌ & CẬP NHẬT BẢN THIẾT KẾ NÀY
+### 7.10. Phân hệ 10: Quản lý Tài chính, Chi phí & Kê khai Thuế Đa kênh (Corporate Finance, Cost Structure & Tax Compliance)
+* **Tổng quan Phân hệ**:
+  * Phân hệ chuyên biệt phục vụ giám đốc tài chính (CFO), kế toán trưởng và chủ doanh nghiệp quản trị toàn diện dòng tiền, lợi nhuận thực nhận, bóc tách cấu trúc chi phí hoạt động và quản lý nghĩa vụ thuế thương mại điện tử theo quy định pháp luật Việt Nam (**Thông tư 40/2021/TT-BTC**).
+  * **Đường dẫn truy cập**: `/app/[companyId]/tai-chinh`
+  * **Thanh điều hướng Sidebar**:
+    * Nhóm menu cha **"Tài chính"** (icon `Landmark`).
+    * Có 3 menu con trực thuộc (Accordion & Flyout menu). **Cơ chế tương tác**: Khi click vào bất kỳ vị trí nào trên thẻ menu cha (icon, tên, mũi tên hoặc khoảng trống thẻ), hệ thống chỉ thực hiện mở rộng / thu gọn (Accordion toggle) danh sách các tab con mà không tự động chuyển hướng trang. Người dùng chỉ chuyển hướng khi chủ động click vào một trong các tab con:
+      1. **Doanh thu** (`/app/[companyId]/tai-chinh?tab=doanh-thu`, icon `TrendingUp`): Phân tích GMV vs Tiền về ví, kênh bán và chi nhánh.
+      2. **Chi phí** (`/app/[companyId]/tai-chinh?tab=chi-phi`, icon `Receipt`): Giá vốn hàng bán (COGS), phí sàn TMĐT, chiết khấu shop.
+      3. **Thuế** (`/app/[companyId]/tai-chinh?tab=thue`, icon `Percent`): Báo cáo kê khai thuế, đối soát thuế sàn khấu trừ vs thuế tự nộp, tích hợp Cài đặt Phí sàn & Thuế.
+* **1. Tab "Doanh thu" (`?tab=doanh-thu`) - Phân tích Dòng tiền Doanh thu Toàn diện**:
+  * **Bộ 4 Thẻ KPI Doanh thu**:
+    * **Tổng GMV (Khách thanh toán)**: Tổng tiền khách thanh toán sau giảm giá + phí ship.
+    * **Doanh thu Tiền về ví (Net Payout)**: Số tiền thực tế đổ về tài khoản/ví người bán sau khi trừ phí sàn và thuế (nếu ủy quyền đóng thuế).
+    * **Lợi nhuận gộp ước tính (Gross Profit)**: `Doanh thu tiền về ví - Tổng giá vốn hàng bán (COGS)`.
+    * **Tổng số đơn hàng**: Tổng số đơn trong kỳ kèm Giá trị trung bình trên mỗi đơn (AOV - Average Order Value).
+  * **Thanh phân bổ tỷ trọng Doanh thu Đa kênh**: Biểu đồ trực quan tỷ lệ % doanh thu đóng góp của từng kênh (Shopee, TikTok Shop, POS tại quầy, Website, Facebook, Zalo).
+  * **Bảng xu hướng Doanh thu theo Ngày**: So sánh song song giữa GMV và Doanh thu tiền về ví theo từng ngày.
+  * **Báo cáo Doanh thu theo Chi nhánh / Cửa hàng**: Đo lường hiệu quả bán hàng của từng cửa hàng vật lý và kênh trực tuyến.
+  * **Xuất báo cáo Doanh thu CSV/Excel**: Hỗ trợ tải dữ liệu phân tích doanh thu nhanh chóng.
+* **2. Tab "Chi phí" (`?tab=chi-phi`) - Bóc tách Cơ cấu Chi phí Kinh doanh**:
+  * **Bộ 4 Thẻ KPI Chi phí Hoạt động**:
+    * **Tổng chi phí hoạt động**: `Giá vốn hàng bán (COGS) + Phí sàn TMĐT + Chiết khấu & voucher shop chịu`. Kèm tỷ lệ % tổng chi phí / GMV.
+    * **Giá vốn hàng bán (COGS)**: Tổng chi phí nhập hàng từ kho / xưởng theo số lượng sản phẩm bán ra.
+    * **Phí sàn TMĐT (Shopee, TikTok Shop, Lazada...)**: Bóc tách rõ Phí cố định, Phí thanh toán / xử lý giao dịch, Phí dịch vụ hạ tầng & PiShip.
+    * **Chiết khấu & Voucher Shop**: Tổng giá trị ưu đãi giảm giá và trợ giá do người bán tài trợ.
+  * **Thanh tỷ trọng Cơ cấu Chi phí (Cost Structure Bar)**: Hiển thị trực quan tỷ lệ % giữa Giá vốn hàng bán, Phí sàn TMĐT và Khuyến mãi shop.
+  * **Bảng Kê Chi tiết Chi phí Đơn hàng & Phân trang**:
+    * Bảng liệt kê chi tiết từng đơn hàng: Mã đơn, Kênh bán, Ngày đặt, Doanh thu GMV, Giá vốn COGS, Phí sàn (Phí cố định, Phí GD, Phí dịch vụ), Chiết khấu shop, Tổng chi phí đơn, Tỷ lệ chi phí (%) và Lợi nhuận gộp đơn.
+    * Bộ lọc theo kênh bán hàng và theo loại chi phí phát sinh.
+    * Xuất báo cáo Chi phí chi tiết dạng Excel/CSV.
+* **3. Tab "Thuế" (`?tab=thue`) - Quản lý Kê khai & Tuân thủ Thuế TMĐT**:
+  * **Căn cứ Pháp lý & Chính sách Thuế**:
+    * Áp dụng theo **Thông tư 40/2021/TT-BTC** và các quy định quản lý thuế TMĐT hiện hành:
+      * **Thuế GTGT**: `1.0%` trên doanh thu tính thuế.
+      * **Thuế TNCN**: `0.5%` trên doanh thu tính thuế.
+      * **Tổng nghĩa vụ thuế**: `1.5%` trên doanh thu tính thuế.
+  * **Bộ 4 Thẻ KPI Quản lý Thuế**:
+    * **Tổng nghĩa vụ thuế phát sinh**: Tổng số thuế GTGT (1%) và TNCN (0.5%) phát sinh trên toàn bộ các kênh bán hàng.
+    * **Thuế sàn TMĐT đã khấu trừ**: Số thuế mà các sàn TMĐT (Shopee, TikTok Shop) đã tự động trừ vào tiền về ví khi người bán chọn ủy quyền cho sàn đóng thuế thay.
+    * **Thuế doanh nghiệp cần tự nộp**: Số thuế người bán cần tự kê khai và nộp vào ngân sách nhà nước (bao gồm toàn bộ thuế của đơn POS tại quầy, Website, MXH và đơn sàn TMĐT mà người bán chọn tự nộp thuế).
+    * **Doanh thu tính thuế**: Tổng doanh thu làm cơ sở tính thuế trong kỳ tính thuế.
+  * **Tích hợp Hộp thoại Cấu hình Thuế & Phí Sàn (`ChannelFeeConfigModal`)**:
+    * Nút bấm **[⚙️ Cài đặt thuế & phí sàn]** đặt trực tiếp tại tab Thuế.
+    * Cung cấp nút gạt (*Switch Toggle*) rõ ràng cho từng sàn TMĐT:
+      * *"Ủy quyền cho sàn khấu trừ thuế khi thanh toán"*: Bật tính năng khấu trừ thuế vào tiền về ví; hệ thống ghi nhận sàn đã nộp thay.
+      * *"Nhà bán tự nộp thuế (sàn không trừ thuế)"*: Tắt khấu trừ thuế khỏi tiền về ví; toàn bộ tiền về ví nguyên vẹn sau phí sàn và chuyển số thuế phát sinh sang mục "Thuế tự nộp".
+  * **Bảng Kê khai Thuế Chi tiết từng Đơn hàng (Tax Breakdown Table)**:
+    * Mã đơn hàng, Kênh bán, Ngày đặt, Doanh thu tính thuế, Thuế GTGT (1%), Thuế TNCN (0.5%), Tổng thuế, Hình thức nộp (*"Sàn đã khấu trừ"* badge xanh lá / *"Tự nộp"* badge vàng cảnh báo).
+    * Bộ lọc theo hình thức nộp thuế (Tất cả, Đã khấu trừ, Tự nộp) và theo kênh bán hàng.
+    * Nút **[Xuất báo cáo thuế (Excel)]** tải bảng kê khai chuẩn phục vụ nộp báo cáo thuế định kỳ.
+
+---
+
+## 11. PHÂN HỆ QUẢN TRỊ SUPER ADMIN & CẤU HÌNH TAB TÍNH NĂNG HỆ THỐNG (`/admin`)
+
+* **1. Tài khoản Super Admin Tối cao & Phân quyền Đặc quyền**:
+  * **Email Định danh Super Admin**: `thanhnamnguyen16091999@gmail.com`.
+  * **Trường dữ liệu**: `isSuperAdmin Boolean @default(false)` trong bảng `User`.
+  * **Quyền hạn Tối cao**: Toàn quyền truy cập Dashboard Super Admin, quản lý bật/tắt toàn bộ tính năng và tab hệ thống, xem thông kê tổng quan mọi doanh nghiệp, bypass mọi chế độ bảo trì hoặc ẩn để kiểm thử tính năng mới.
+
+* **2. Nút chuyển trang Quản trị tại Màn hình Không gian làm việc (`/workspaces`)**:
+  * **Vị trí**: Đặt ngay bên cạnh Icon chuyển đổi giao diện Sáng/Tối (*ThemeToggle*).
+  * **Hiển thị có điều kiện**: Chỉ xuất hiện duy nhất khi người dùng đăng nhập bằng email `thanhnamnguyen16091999@gmail.com` hoặc có `isSuperAdmin === true`. Người dùng thông thường hoàn toàn không thấy nút này.
+  * **Thiết kế**: Nút bấm badge màu đen/trắng tối giản, icon khiên bảo mật (`ShieldCheck`), nhãn *"Quản trị Admin"*.
+
+* **3. Kiến trúc Bảo mật Đa tầng Chống Đổi URL (Multi-layer URL Tamper Protection)**:
+  * **Tầng 1 (Server Component Layout Guard - `src/app/admin/layout.tsx`)**: Chạy trực tiếp trên Server Node.js trước khi render bất kỳ component nào. Kiểm tra `auth()` và hàm xác thực `isSuperAdmin(session.user)`. Bất kỳ ai không phải Super Admin cố tình gõ `/admin` trên URL trình duyệt sẽ bị `redirect("/workspaces")` ngay lập tức, hoàn toàn không rò rỉ bất kỳ HTML hay dữ liệu nào.
+  * **Tầng 2 (NextAuth Session & JWT Guard - `src/lib/auth.config.ts` & `src/lib/auth.ts`)**: Tự động nhận diện và khóa chặt cờ `isSuperAdmin`, kiểm tra quyền hạn ngay trong hàm `authorized()`.
+  * **Tầng 3 (API Route Controller Guard - `src/app/api/admin/...`)**: Toàn bộ API endpoint quản trị yêu cầu hàm `requireSuperAdminSession()`. Người dùng thường cố tình gửi request sẽ nhận mã lỗi HTTP `403 Forbidden` (`{"error": "Forbidden: Bạn không có quyền truy cập Super Admin."}`).
+  * **Tầng 4 (Client UI & Route Guard - `TabMaintenanceModal` & `TabMaintenancePage`)**: Tự động ẩn hoặc hiển thị màn hình bảo trì khi người dùng thông thường cố tình gõ đường dẫn URL của tab đang bảo trì hoặc bị ẩn.
+
+* **4. Tính năng Bật/Tắt & Làm mờ Tab theo Nội dung (`SystemTabConfig`)**:
+  * **Bảng dữ liệu Prisma**: `SystemTabConfig` (Model thứ 32 trong hệ thống) gồm các trường:
+    * `tabKey`: Khóa định danh tab (e.g. `dashboard`, `store`, `hang-hoa`, `hang-hoa:import`, `tai-chinh`, `tai-chinh:thue`, `cai-dat`...).
+    * `status`: Trạng thái hoạt động (`ACTIVE`, `HIDDEN`, `MAINTENANCE`).
+    * `badgeText`: Nhãn hiển thị trên tab (`"Đang cập nhật"`, `"Đang bảo trì"`, `"Coming soon"` hoặc chuỗi tùy biến).
+    * `message`: Lời nhắn giải thích chi tiết hiển thị cho người dùng khi click vào tab.
+    * `testerEmails`: Mảng email danh sách Tester (`String[]`) được Super Admin cấp quyền trải nghiệm tính năng thử nghiệm trước khi mở đại trà.
+  * **3 Trạng thái Vận hành**:
+    * 🟢 **Bình thường (`ACTIVE`)**: Hiển thị và truy cập đầy đủ các phân hệ.
+    * 🟡 **Làm mờ & Khóa (`MAINTENANCE`)**: Tab trong Sidebar bị làm mờ nhẹ (`opacity-60`), xuất hiện thẻ nhãn sinh động (`[Đang cập nhật]`, `[Đang bảo trì]`, `[Coming soon]`). Khi người dùng thường click vào tab, hệ thống không chuyển trang mà bật hộp thoại thông báo `TabMaintenanceModal`. Nếu gõ trực tiếp URL, trang sẽ chuyển hướng về `/app/${companyId}`. Super Admin và các tài khoản trong danh sách **Tester Emails** có thể truy cập bình thường với huy hiệu `[Tester]` để kiểm thử tính năng mới.
+    * 🔴 **Ẩn hoàn toàn (`HIDDEN`)**: Tab biến mất 100% khỏi thanh điều hướng của người dùng và chặn URL trực tiếp. Chỉ tài khoản Super Admin và các tài khoản trong danh sách **Tester Emails** mới nhìn thấy với huy hiệu `[Tester]` / `[Ẩn]` để thử nghiệm.
+  * 🛡️ **NGUYÊN TẮC BẢO MẬT & PHÂN QUYỀN TỐI CAO (SUPREME PERMISSION HIERARCHY)**:
+    * **Ưu tiên Số 1 (Tuyệt đối)**: **Quyền hạn phân quyền nội bộ của Doanh nghiệp (Workspace Permission)**.
+      * Ví dụ: Nếu chủ sở hữu/quản lý doanh nghiệp chưa cấp quyền truy cập "Lịch xếp ca" (`schedule`) cho một nhân viên, thì nhân viên đó **TUYỆT ĐỐI KHÔNG THỂ TRUY CẬP ĐƯỢC** (menu tự động bị ẩn khỏi Sidebar, truy cập URL trực tiếp bị chuyển hướng ra ngoài, gọi API bị chặn HTTP 403 Forbidden).
+      * Ngay cả khi tab đó đang ở trạng thái `ACTIVE`, hoặc email của nhân viên đó được thêm vào danh sách `testerEmails`, thì quyền nội bộ doanh nghiệp vẫn chặn đứng mọi truy cập nếu nhân viên chưa được doanh nghiệp cấp phép.
+    * **Ưu tiên Số 2**: **Trạng thái Tính năng Hệ thống của Admin (`SystemTabConfig`)**.
+      * Admin chỉ đóng vai trò là "công tắc hệ thống" (Bật / Tắt / Làm mờ / Mở cho Tester) cho toàn nền tảng.
+      * Chỉ những người dùng đã thỏa mãn **Ưu tiên Số 1** (đã được doanh nghiệp cấp quyền) MỚI tiếp tục được xét qua trạng thái hoạt động ở **Ưu tiên Số 2**.
+  * 💾 **Cơ chế Hiển thị Nút Lưu Thông minh theo Trạng thái Thay đổi (Dirty-state Tab Saving UI)**:
+    * **Khi không có thay đổi**: Nút *"Lưu cấu hình Tab"* được ẩn hoàn toàn để tránh gây hoang mang cho người dùng; thay vào đó hiển thị thẻ trạng thái tinh tế `[✓ Đã lưu (Không có thay đổi)]`.
+    * **Khi phát hiện thay đổi (`isDirty`)**: 
+      * Thẻ tab lập tức hiển thị huy hiệu `[Chưa lưu]` kèm viền màu vàng/cam (amber) nổi bật để nhắc nhở người dùng.
+      * Nút *"Lưu cấu hình Tab"* hiển thị ở trạng thái active (màu cam amber, hiệu ứng thu hút chú ý) kèm nút *"Hủy thay đổi"* ngay bên dưới để hoàn tác 1 chạm về cấu hình trước đó nếu không muốn lưu.
+      * Thanh công cụ trên cùng đồng thời hiển thị nút *"Lưu tất cả ({X} thay đổi)"* giúp Admin lưu hàng loạt nhiều tab cùng một lúc.
+      * Sau khi lưu thành công, hiển thị thông báo `[✓ Đã lưu thành công]` trong 2.5 giây rồi tự động chuyển mượt mà về trạng thái `[✓ Đã lưu (Không có thay đổi)]`.
+
+* **5. Phân hệ Quản lý Toàn hệ thống với 2 Chế độ Xem & Điều hướng Đối ứng (Cross-Navigation)**:
+  * **Chế độ 1: Theo Doanh nghiệp (`AdminCompanyList`)**:
+    * Hiển thị danh sách toàn bộ các doanh nghiệp trên hệ thống (Tên, ID không gian, Chủ sở hữu chính, Quy mô thành viên/cửa hàng, Trạng thái).
+    * Hỗ trợ tìm kiếm theo tên doanh nghiệp, ID không gian, tên cửa hàng, hoặc email thành viên.
+    * Khi click vào 1 doanh nghiệp (hoặc nhấn nút mở rộng): Tự động mở rộng dòng hiển thị danh sách tất cả các chi nhánh/cửa hàng và toàn bộ thành viên trong doanh nghiệp đó (Avatar, Tên, Email, Ngày tham gia, và Huy hiệu vai trò: `Chủ sở hữu OWNER`, `Quản trị viên ADMIN`, `Điều phối ca SCHEDULER`, `Nhân viên EMPLOYEE`, kèm chức danh `companyRole` nếu có).
+    * Cung cấp nút chuyển nhanh *"Xem người dùng này"* để nhảy ngay sang xem hồ sơ người dùng đó trong Chế độ 2.
+  * **Chế độ 2: Theo Người dùng / Email (`AdminUserList`)**:
+    * Hiển thị danh sách toàn bộ người dùng và email trên hệ thống (Avatar, Tên, Email, Huy hiệu `Super Admin` nếu có, Số lượng doanh nghiệp sở hữu, Số lượng doanh nghiệp tham gia, Ngày đăng ký).
+    * Hỗ trợ tìm kiếm theo họ tên, email hoặc tên doanh nghiệp.
+    * Khi click vào 1 người dùng / email (hoặc nhấn nút mở rộng): Tự động mở rộng hiển thị User ID (với nút Copy 1 chạm) và danh sách tất cả các doanh nghiệp mà người đó sở hữu (`OWNER`) hoặc quản lý/tham gia (`ADMIN`, `SCHEDULER`, `EMPLOYEE`), trạng thái công ty (Hoạt động / Đã giải tán), quy mô thành viên và cửa hàng.
+    * Cung cấp nút chuyển nhanh *"Xem chi tiết doanh nghiệp này"* để nhảy ngay sang xem doanh nghiệp đó trong Chế độ 1.
+
+---
+
+## 12. QUY TẮC DUY TRÌ & CẬP NHẬT BẢN THIẾT KẾ NÀY
 
 1. **Tính chất Bất biến của Tài liệu**:
    * File `PROJECT_SPECIFICATION.md` này là **Kim chỉ nam tối cao (Single Source of Truth)** của dự án ApexFlow.

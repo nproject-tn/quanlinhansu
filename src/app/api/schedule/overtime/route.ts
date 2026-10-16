@@ -17,11 +17,21 @@ export async function POST(request: Request) {
     return NextResponse.json({ error: "Missing required fields" }, { status: 400 });
   }
 
+  const numHours = Number(hours);
+  if (isNaN(numHours) || numHours === 0) {
+    return NextResponse.json({ error: "Số giờ điều chỉnh phải khác 0" }, { status: 400 });
+  }
+  if (numHours < -24 || numHours > 24) {
+    return NextResponse.json({ error: "Số giờ điều chỉnh phải từ -24h đến +24h" }, { status: 400 });
+  }
+
   const todayStr = format(new Date(), "yyyy-MM-dd");
   const canEditPast = session!.user.role === "OWNER" || session!.user.role === "ADMIN" || hasPermission(session!.user.role, permissions, "schedule", "EDIT_PAST");
   if (!canEditPast && String(date).slice(0, 10) < todayStr) {
     return NextResponse.json({ error: "Bạn không có quyền thêm giờ làm thêm cho các ngày trong quá khứ." }, { status: 403 });
   }
+
+  const actionLabel = numHours > 0 ? `tăng ca (+${numHours}h)` : `giảm trừ giờ làm (${numHours}h)`;
 
   // If SCHEDULER, require approval
   if (session!.user.role === "SCHEDULER") {
@@ -31,7 +41,7 @@ export async function POST(request: Request) {
       requestedById: session!.user.id,
       payload: body as Prisma.InputJsonValue,
       conflicts: [],
-      message: "Yêu cầu xác nhận thêm giờ làm thêm",
+      message: `Yêu cầu xác nhận ${actionLabel}`,
     });
 
     if ("isDuplicate" in approvalReq && approvalReq.isDuplicate) {
@@ -39,7 +49,7 @@ export async function POST(request: Request) {
     }
 
     return NextResponse.json(
-      { success: true, pendingApproval: true, message: "Đã gửi yêu cầu xác nhận thêm giờ làm thêm" },
+      { success: true, pendingApproval: true, message: `Đã gửi yêu cầu xác nhận ${actionLabel}` },
       { status: 202 }
     );
   }

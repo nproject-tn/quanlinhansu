@@ -17,13 +17,14 @@ export async function GET() {
   if (error || !companyId) return error;
 
   try {
-    const [products, categories, manufacturers] = await Promise.all([
+    const [products, categories, manufacturers, collections] = await Promise.all([
       prisma.product.findMany({
         where: { companyId, isArchived: false },
         include: {
           category: true,
           subcategory: true,
           manufacturer: true,
+          collection: true,
         },
         orderBy: { createdAt: "desc" },
       }),
@@ -36,9 +37,13 @@ export async function GET() {
         where: { companyId },
         orderBy: { code: "asc" },
       }),
+      prisma.productCollection.findMany({
+        where: { companyId },
+        orderBy: { createdAt: "desc" },
+      }),
     ]);
 
-    return NextResponse.json({ products, categories, manufacturers });
+    return NextResponse.json({ products, categories, manufacturers, collections });
   } catch (err: any) {
     return NextResponse.json({ error: "Lỗi tải danh sách sản phẩm: " + err.message }, { status: 500 });
   }
@@ -58,11 +63,20 @@ export async function POST(request: Request) {
       subcategoryName,
       subcategoryCodeLetter,
       manufacturerId,
+      collectionId,
+      collectionName,
+      collectionCode,
       colorName,
       sizeName,
       unit,
       costPrice,
       sellingPrice,
+      costType,
+      costBreakdown,
+      targetMargin,
+      pricingStrategy,
+      suggestedPrice,
+      channelPrices,
       imageUrl,
       description,
     } = body;
@@ -138,41 +152,163 @@ export async function POST(request: Request) {
       }
     }
 
-    // 4. Parse Multi-variant Colors & Sizes
-    const rawColors = (colorName || "").split(",").map((c: string) => c.trim()).filter(Boolean);
-    const rawSizes = (sizeName || "").split(",").map((s: string) => s.trim()).filter(Boolean);
+    // 3b. Resolve Collection / Season
+    let selectedCollectionId = collectionId || null;
+    let finalCollectionName: string | null = null;
+    let finalCollectionCode: string | null = null;
 
-    const colors = rawColors.length > 0 ? rawColors : [""];
-    const sizes = rawSizes.length > 0 ? rawSizes : [""];
+    if (selectedCollectionId) {
+      const col = await prisma.productCollection.findFirst({
+        where: { id: selectedCollectionId, companyId },
+      });
+      if (col) {
+        finalCollectionName = col.name;
+        finalCollectionCode = col.code;
+      } else {
+        selectedCollectionId = null;
+      }
+    } else if (collectionName && collectionName.trim()) {
+      const trimmedColName = collectionName.trim();
+      let col = await prisma.productCollection.findFirst({
+        where: { companyId, name: { equals: trimmedColName, mode: "insensitive" } },
+      });
+      if (!col) {
+        const existingCols = await prisma.productCollection.findMany({
+          where: { companyId },
+          select: { code: true },
+        });
+        const existingCodes = existingCols.map((c) => c.code);
+        const { generateCollectionCode } = await import("@/lib/sku-engine");
+        let cCode = (collectionCode || "").trim().toUpperCase();
+        if (!cCode || !/^\/[A-Z0-9]{3}$/.test(cCode)) {
+          cCode = generateCollectionCode(existingCodes, trimmedColName.charAt(0));
+        } else if (!cCode.startsWith("/")) {
+          cCode = `/${cCode}`;
+        }
+        col = await prisma.productCollection.create({
+          data: {
+            companyId,
+            name: trimmedColName,
+            code: cCode,
+          },
+        });
+      }
+      selectedCollectionId = col.id;
+      finalCollectionName = col.name;
+      finalCollectionCode = col.code;
+    }
 
-    // Fetch all existing SKUs to calculate unique itemCode and avoid any collision
+    // 4. Parse Variants from Dynamic Classification Groups OR Legacy Colors/Sizes
+    const { classificationGroups } = body as {
+      classificationGroups?: Array<{
+        id?: string;
+        name: string;
+        options: string[];
+      }>;
+    };
+
+    // Fetch all existing SKUs to calculate unique itemCode and avoid collision
     const existingProducts = await prisma.product.findMany({
       where: { companyId },
       select: { sku: true },
     });
     const existingSkus = existingProducts.map((p) => p.sku).filter(Boolean);
-    const { getUniqueItemCode } = await import("@/lib/sku-engine");
+    const { getUniqueItemCode, generateDynamicSku, getClassificationOptionCode, generateBrandCode } = await import("@/lib/sku-engine");
     const itemCode = getUniqueItemCode(existingSkus, category.codeLetter, subcategory.codeLetter);
 
     let currentTotalCount = await prisma.product.count({ where: { companyId } });
     const createdProducts = [];
+    const bObj = generateBrandCode(brandName);
 
-    for (const cName of colors) {
-      for (const sName of sizes) {
+    // Check if dynamic classification groups were submitted
+    const validGroups = Array.isArray(classificationGroups)
+      ? classificationGroups
+          .map((g) => ({
+            name: (g.name || "").trim(),
+            options: Array.isArray(g.options)
+              ? Array.from(new Set(g.options.map((o) => (o || "").trim()).filter(Boolean)))
+              : [],
+          }))
+          .filter((g) => g.name && g.options.length > 0)
+          .slice(0, 3)
+      : null;
+
+    if (validGroups && validGroups.length > 0) {
+      // DYNAMIC TIERS GENERATION (1 to 3 groups)
+      type VariantCombo = {
+        tierAttrs: Array<{ groupName: string; optionName: string; code: string }>;
+        tierCodes: string[];
+        colorName: string | null;
+        colorCode: string | null;
+        sizeName: string | null;
+        sizeCode: string | null;
+      };
+
+      const combos: VariantCombo[] = [];
+
+      if (validGroups.length === 1) {
+        const g1 = validGroups[0];
+        g1.options.forEach((opt1, idx1) => {
+          const c1 = getClassificationOptionCode(g1.name, opt1, idx1);
+          combos.push({
+            tierAttrs: [{ groupName: g1.name, optionName: opt1, code: c1 }],
+            tierCodes: [c1],
+            colorName: opt1,
+            colorCode: c1,
+            sizeName: null,
+            sizeCode: null,
+          });
+        });
+      } else if (validGroups.length === 2) {
+        const [g1, g2] = validGroups;
+        g1.options.forEach((opt1, idx1) => {
+          const c1 = getClassificationOptionCode(g1.name, opt1, idx1);
+          g2.options.forEach((opt2, idx2) => {
+            const c2 = getClassificationOptionCode(g2.name, opt2, idx2);
+            combos.push({
+              tierAttrs: [
+                { groupName: g1.name, optionName: opt1, code: c1 },
+                { groupName: g2.name, optionName: opt2, code: c2 },
+              ],
+              tierCodes: [c1, c2],
+              colorName: opt1,
+              colorCode: c1,
+              sizeName: opt2,
+              sizeCode: c2,
+            });
+          });
+        });
+      } else if (validGroups.length === 3) {
+        const [g1, g2, g3] = validGroups;
+        g1.options.forEach((opt1, idx1) => {
+          const c1 = getClassificationOptionCode(g1.name, opt1, idx1);
+          g2.options.forEach((opt2, idx2) => {
+            const c2 = getClassificationOptionCode(g2.name, opt2, idx2);
+            g3.options.forEach((opt3, idx3) => {
+              const c3 = getClassificationOptionCode(g3.name, opt3, idx3);
+              combos.push({
+                tierAttrs: [
+                  { groupName: g1.name, optionName: opt1, code: c1 },
+                  { groupName: g2.name, optionName: opt2, code: c2 },
+                  { groupName: g3.name, optionName: opt3, code: c3 },
+                ],
+                tierCodes: [c1, c2, c3],
+                colorName: opt1,
+                colorCode: c1,
+                sizeName: `${opt2} • ${opt3}`,
+                sizeCode: c2,
+              });
+            });
+          });
+        });
+      }
+
+      for (const combo of combos) {
         currentTotalCount++;
-
         const productCode = String(currentTotalCount).padStart(4, "0");
-
-        const colorCode = getColorCode(cName);
-        const sizeCode = getSizeCode(sName);
-
-        const sku = generateSku(category.codeLetter, subcategory.codeLetter, itemCode, colorCode, sizeCode);
+        const sku = generateDynamicSku(category.codeLetter, subcategory.codeLetter, itemCode, combo.tierCodes);
         existingSkus.push(sku);
-
         const barcode = generateEan8Barcode(manufacturerCode, productCode);
-
-        const { generateBrandCode } = await import("@/lib/sku-engine");
-        const bObj = generateBrandCode(brandName);
 
         const product = await prisma.product.create({
           data: {
@@ -180,19 +316,29 @@ export async function POST(request: Request) {
             categoryId: category.id,
             subcategoryId: subcategory.id,
             manufacturerId: selectedManufacturerId,
+            collectionId: selectedCollectionId,
+            collectionName: finalCollectionName,
+            collectionCode: finalCollectionCode,
             name: name.trim(),
             brandName: bObj.brandName || null,
             brandCode: bObj.brandCode || null,
             itemCode,
-            colorName: cName || null,
-            colorCode,
-            sizeName: sName || null,
-            sizeCode,
+            colorName: combo.colorName,
+            colorCode: combo.colorCode,
+            sizeName: combo.sizeName,
+            sizeCode: combo.sizeCode,
+            classificationAttributes: combo.tierAttrs as any,
             sku,
             barcode,
             unit: unit ? unit.trim() : "Cái",
             costPrice: parseFloat(costPrice) || 0,
             sellingPrice: parseFloat(sellingPrice) || 0,
+            costType: costType || "PURCHASED",
+            costBreakdown: costBreakdown ? costBreakdown : undefined,
+            targetMargin: targetMargin !== undefined && targetMargin !== null ? parseFloat(targetMargin) : null,
+            pricingStrategy: pricingStrategy || "MARGIN",
+            suggestedPrice: suggestedPrice !== undefined && suggestedPrice !== null ? parseFloat(suggestedPrice) : 0,
+            channelPrices: channelPrices ? channelPrices : undefined,
             imageUrl: imageUrl ? imageUrl.trim() : null,
             description: description ? description.trim() : null,
           },
@@ -200,10 +346,115 @@ export async function POST(request: Request) {
             category: true,
             subcategory: true,
             manufacturer: true,
+            collection: true,
           },
         });
-
         createdProducts.push(product);
+      }
+    } else if (validGroups && validGroups.length === 0) {
+      // 0 GROUPS: SINGLE ITEM (4 CHARACTERS SKU)
+      currentTotalCount++;
+      const productCode = String(currentTotalCount).padStart(4, "0");
+      const sku = generateDynamicSku(category.codeLetter, subcategory.codeLetter, itemCode, []);
+      const barcode = generateEan8Barcode(manufacturerCode, productCode);
+
+      const product = await prisma.product.create({
+        data: {
+          companyId,
+          categoryId: category.id,
+          subcategoryId: subcategory.id,
+          manufacturerId: selectedManufacturerId,
+          collectionId: selectedCollectionId,
+          collectionName: finalCollectionName,
+          collectionCode: finalCollectionCode,
+          name: name.trim(),
+          brandName: bObj.brandName || null,
+          brandCode: bObj.brandCode || null,
+          itemCode,
+          colorName: null,
+          colorCode: null,
+          sizeName: null,
+          sizeCode: null,
+          classificationAttributes: [],
+          sku,
+          barcode,
+          unit: unit ? unit.trim() : "Cái",
+          costPrice: parseFloat(costPrice) || 0,
+          sellingPrice: parseFloat(sellingPrice) || 0,
+          costType: costType || "PURCHASED",
+          costBreakdown: costBreakdown ? costBreakdown : undefined,
+          targetMargin: targetMargin !== undefined && targetMargin !== null ? parseFloat(targetMargin) : null,
+          pricingStrategy: pricingStrategy || "MARGIN",
+          suggestedPrice: suggestedPrice !== undefined && suggestedPrice !== null ? parseFloat(suggestedPrice) : 0,
+          channelPrices: channelPrices ? channelPrices : undefined,
+          imageUrl: imageUrl ? imageUrl.trim() : null,
+          description: description ? description.trim() : null,
+        },
+        include: {
+          category: true,
+          subcategory: true,
+          manufacturer: true,
+          collection: true,
+        },
+      });
+      createdProducts.push(product);
+    } else {
+      // LEGACY FALLBACK (rawColors & rawSizes)
+      const rawColors = (colorName || "").split(",").map((c: string) => c.trim()).filter(Boolean);
+      const rawSizes = (sizeName || "").split(",").map((s: string) => s.trim()).filter(Boolean);
+      const colors = rawColors.length > 0 ? rawColors : [""];
+      const sizes = rawSizes.length > 0 ? rawSizes : [""];
+
+      for (const cName of colors) {
+        for (const sName of sizes) {
+          currentTotalCount++;
+          const productCode = String(currentTotalCount).padStart(4, "0");
+          const colorCode = getColorCode(cName);
+          const sizeCode = getSizeCode(sName);
+          const sku = generateSku(category.codeLetter, subcategory.codeLetter, itemCode, colorCode, sizeCode);
+          existingSkus.push(sku);
+          const barcode = generateEan8Barcode(manufacturerCode, productCode);
+
+          const product = await prisma.product.create({
+            data: {
+              companyId,
+              categoryId: category.id,
+              subcategoryId: subcategory.id,
+              manufacturerId: selectedManufacturerId,
+              collectionId: selectedCollectionId,
+              collectionName: finalCollectionName,
+              collectionCode: finalCollectionCode,
+              name: name.trim(),
+              brandName: bObj.brandName || null,
+              brandCode: bObj.brandCode || null,
+              itemCode,
+              colorName: cName || null,
+              colorCode,
+              sizeName: sName || null,
+              sizeCode,
+              sku,
+              barcode,
+              unit: unit ? unit.trim() : "Cái",
+              costPrice: parseFloat(costPrice) || 0,
+              sellingPrice: parseFloat(sellingPrice) || 0,
+              costType: costType || "PURCHASED",
+              costBreakdown: costBreakdown ? costBreakdown : undefined,
+              targetMargin: targetMargin !== undefined && targetMargin !== null ? parseFloat(targetMargin) : null,
+              pricingStrategy: pricingStrategy || "MARGIN",
+              suggestedPrice: suggestedPrice !== undefined && suggestedPrice !== null ? parseFloat(suggestedPrice) : 0,
+              channelPrices: channelPrices ? channelPrices : undefined,
+              imageUrl: imageUrl ? imageUrl.trim() : null,
+              description: description ? description.trim() : null,
+            },
+            include: {
+              category: true,
+              subcategory: true,
+              manufacturer: true,
+              collection: true,
+            },
+          });
+          createdProducts.push(product);
+        }
       }
     }
 

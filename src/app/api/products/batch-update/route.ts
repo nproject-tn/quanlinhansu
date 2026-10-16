@@ -20,9 +20,18 @@ export async function PUT(request: Request) {
       name,
       brandName,
       manufacturerId,
+      collectionId,
+      collectionName,
+      collectionCode,
       unit,
       costPrice,
       sellingPrice,
+      costType,
+      costBreakdown,
+      targetMargin,
+      pricingStrategy,
+      suggestedPrice,
+      channelPrices,
       imageUrl,
       description,
       colorsInput,
@@ -50,11 +59,69 @@ export async function PUT(request: Request) {
     if (unit && unit.trim()) updateData.unit = unit.trim();
     if (costPrice !== undefined) updateData.costPrice = parseFloat(costPrice) || 0;
     if (sellingPrice !== undefined) updateData.sellingPrice = parseFloat(sellingPrice) || 0;
+    if (costType !== undefined) updateData.costType = costType;
+    if (costBreakdown !== undefined) updateData.costBreakdown = costBreakdown;
+    if (targetMargin !== undefined) updateData.targetMargin = targetMargin !== null ? parseFloat(targetMargin) : null;
+    if (pricingStrategy !== undefined) updateData.pricingStrategy = pricingStrategy;
+    if (suggestedPrice !== undefined) updateData.suggestedPrice = suggestedPrice !== null ? parseFloat(suggestedPrice) : 0;
+    if (channelPrices !== undefined) updateData.channelPrices = channelPrices;
     if (imageUrl !== undefined) updateData.imageUrl = imageUrl ? imageUrl.trim() : null;
     if (description !== undefined) updateData.description = description ? description.trim() : null;
 
     if (manufacturerId !== undefined) {
       updateData.manufacturerId = manufacturerId || null;
+    }
+
+    if (collectionId !== undefined) {
+      if (collectionId === null || collectionId === "") {
+        updateData.collectionId = null;
+        updateData.collectionName = null;
+        updateData.collectionCode = null;
+      } else {
+        const col = await prisma.productCollection.findFirst({
+          where: { id: collectionId, companyId },
+        });
+        if (col) {
+          updateData.collectionId = col.id;
+          updateData.collectionName = col.name;
+          updateData.collectionCode = col.code;
+        }
+      }
+    } else if (collectionName !== undefined) {
+      const trimmedColName = (collectionName || "").trim();
+      if (!trimmedColName) {
+        updateData.collectionId = null;
+        updateData.collectionName = null;
+        updateData.collectionCode = null;
+      } else {
+        let col = await prisma.productCollection.findFirst({
+          where: { companyId, name: { equals: trimmedColName, mode: "insensitive" } },
+        });
+        if (!col) {
+          const existingCols = await prisma.productCollection.findMany({
+            where: { companyId },
+            select: { code: true },
+          });
+          const existingCodes = existingCols.map((c) => c.code);
+          const { generateCollectionCode } = await import("@/lib/sku-engine");
+          let cCode = (collectionCode || "").trim().toUpperCase();
+          if (!cCode || !/^\/[A-Z0-9]{3}$/.test(cCode)) {
+            cCode = generateCollectionCode(existingCodes, trimmedColName.charAt(0));
+          } else if (!cCode.startsWith("/")) {
+            cCode = `/${cCode}`;
+          }
+          col = await prisma.productCollection.create({
+            data: {
+              companyId,
+              name: trimmedColName,
+              code: cCode,
+            },
+          });
+        }
+        updateData.collectionId = col.id;
+        updateData.collectionName = col.name;
+        updateData.collectionCode = col.code;
+      }
     }
 
     const targetWhere: any = {
@@ -136,6 +203,9 @@ export async function PUT(request: Request) {
       const finalDesc = description !== undefined ? (description ? description.trim() : null) : existingVariants[0]?.description;
       const finalMfrId = manufacturerId !== undefined ? (manufacturerId || null) : existingVariants[0]?.manufacturerId;
       const bObj = generateBrandCode(brandName !== undefined ? brandName : existingVariants[0]?.brandName);
+      const finalCollectionId = updateData.collectionId !== undefined ? updateData.collectionId : existingVariants[0]?.collectionId;
+      const finalCollectionName = updateData.collectionName !== undefined ? updateData.collectionName : existingVariants[0]?.collectionName;
+      const finalCollectionCode = updateData.collectionCode !== undefined ? updateData.collectionCode : existingVariants[0]?.collectionCode;
 
       for (const cName of finalColors) {
         for (const sName of finalSizes) {
@@ -155,6 +225,9 @@ export async function PUT(request: Request) {
                 categoryId,
                 subcategoryId,
                 manufacturerId: finalMfrId,
+                collectionId: finalCollectionId,
+                collectionName: finalCollectionName,
+                collectionCode: finalCollectionCode,
                 name: finalName,
                 brandName: bObj.brandName || null,
                 brandCode: bObj.brandCode || null,

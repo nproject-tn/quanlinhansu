@@ -57,9 +57,17 @@ type Shift = {
   endTime: string;
   sortOrder: number;
   durationHours: number;
+  isActive?: boolean;
 };
 
-type Store = { id: string; name: string; logoUrl?: string; maxHoursPerDay?: number | null; maxShiftsPerDay?: number | null; };
+type Store = {
+  id: string;
+  name: string;
+  logoUrl?: string;
+  maxHoursPerDay?: number | null;
+  maxShiftsPerDay?: number | null;
+  isActive?: boolean;
+};
 
 type Slot = {
   storeId: string;
@@ -388,6 +396,19 @@ function StoreLogo({
   );
 }
 
+function parseShiftTimeToMinutes(t: string): number {
+  if (!t || !t.includes(":")) return 0;
+  const [h, m] = t.split(":").map(Number);
+  return (h || 0) * 60 + (m || 0);
+}
+
+function getShiftDurationHours(startTime: string, endTime: string): number {
+  const start = parseShiftTimeToMinutes(startTime);
+  const end = parseShiftTimeToMinutes(endTime);
+  const diff = end - start;
+  return Math.round(((diff < 0 ? diff + 24 * 60 : diff) / 60) * 10) / 10;
+}
+
 function CompactSlotGroup({
   slots,
   shift,
@@ -414,8 +435,23 @@ function CompactSlotGroup({
   loading: boolean;
   flashSlots: Map<string, "success" | "error">;
   overtimes: { id: string; employeeId: string; hours: number }[];
-  onAddOvertime: () => void;
-  onEditOvertime: (id: string, employeeId: string, hours: number) => void;
+  onAddOvertime: (context: {
+    assignedEmployeeIds: string[];
+    shiftName: string;
+    shiftTime: string;
+    shiftDuration: number;
+  }) => void;
+  onEditOvertime: (
+    id: string,
+    employeeId: string,
+    hours: number,
+    context?: {
+      shiftName: string;
+      shiftTime: string;
+      shiftDuration: number;
+      date: string;
+    }
+  ) => void;
   onDeleteOvertime: (id: string) => void;
   onAssign: (slot: Slot, employeeId: string) => Promise<void>;
   onClear: (slot: Slot) => Promise<void>;
@@ -456,10 +492,17 @@ function CompactSlotGroup({
             type="button"
             variant="ghost"
             size="sm"
-            onClick={onAddOvertime}
+            onClick={() =>
+              onAddOvertime({
+                assignedEmployeeIds: Array.from(assignedEmployeeIds),
+                shiftName: shift.name,
+                shiftTime: `${shift.startTime}-${shift.endTime}`,
+                shiftDuration: getShiftDurationHours(shift.startTime, shift.endTime),
+              })
+            }
             disabled={!hasAssigned || loading}
             className="h-5 w-5 sm:h-6 sm:w-6 p-0 shrink-0 rounded-md text-slate-400 hover:text-slate-900 hover:bg-white hover:shadow-xs focus-visible:ring-1 focus-visible:ring-slate-400 disabled:opacity-30 disabled:hover:bg-transparent disabled:hover:shadow-none transition-all dark:text-[#9D9D9D] dark:hover:text-white dark:hover:bg-[#2D2D30]"
-            title={!hasAssigned ? "Ca trống không thể thêm giờ làm thêm" : "Thêm giờ làm thêm"}
+            title={!hasAssigned ? "Ca trống không thể điều chỉnh giờ làm" : "Điều chỉnh giờ làm (Tăng ca / Trừ giờ)"}
           >
             <Plus className="h-3 w-3 sm:h-3.5 w-3.5" />
           </Button>
@@ -493,17 +536,37 @@ function CompactSlotGroup({
               {overtimes.map((ot) => {
                 const emp = employeeMap.get(ot.employeeId);
                 if (!emp) return null;
+                const isDeduct = ot.hours < 0;
                 return (
-                  <div key={ot.id} className="group/ot flex items-center justify-between text-[11px] italic text-slate-500 dark:text-neutral-300 min-w-0">
-                    <span className="truncate">{emp.name} +{ot.hours}h</span>
+                  <div key={ot.id} className="group/ot flex items-center justify-between text-[11px] italic text-slate-500 dark:text-neutral-300 min-w-0 gap-1">
+                    <span
+                      className="truncate"
+                      title={
+                        isDeduct
+                          ? `${emp.name}: Giảm trừ ${ot.hours}h (Đi trễ / Về sớm / Làm ít hơn)`
+                          : `${emp.name}: Tăng ca +${ot.hours}h`
+                      }
+                    >
+                      {emp.name}{" "}
+                      <span className={cn(isDeduct ? "text-rose-600 dark:text-rose-400" : "")}>
+                        {isDeduct ? `${ot.hours}h` : `+${ot.hours}h`}
+                      </span>
+                    </span>
                     {canEdit && (
-                      <div className="flex items-center gap-1 shrink-0 opacity-0 group-hover/ot:opacity-100 transition-opacity">
+                      <div className="flex items-center gap-0.5 shrink-0 opacity-0 group-hover/ot:opacity-100 transition-opacity">
                         <button
                           type="button"
-                          onClick={() => onEditOvertime(ot.id, ot.employeeId, ot.hours)}
+                          onClick={() =>
+                            onEditOvertime(ot.id, ot.employeeId, ot.hours, {
+                              shiftName: shift.name,
+                              shiftTime: `${shift.startTime}-${shift.endTime}`,
+                              shiftDuration: getShiftDurationHours(shift.startTime, shift.endTime),
+                              date: slots[0]?.date || "",
+                            })
+                          }
                           disabled={loading}
-                          className="text-slate-400 hover:text-slate-900 dark:hover:text-white p-0.5"
-                          title="Sửa giờ làm thêm"
+                          className="text-slate-400 hover:text-slate-900 dark:hover:text-white p-0.5 rounded hover:bg-slate-200/60 dark:hover:bg-neutral-700 transition-colors"
+                          title="Sửa điều chỉnh giờ"
                         >
                           <svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M21.174 6.812a1 1 0 0 0-3.986-3.987L3.842 16.174a2 2 0 0 0-.5.83l-1.321 4.352a.5.5 0 0 0 .623.622l4.353-1.32a2 2 0 0 0 .83-.497z"/><path d="m15 5 4 4"/></svg>
                         </button>
@@ -511,8 +574,8 @@ function CompactSlotGroup({
                           type="button"
                           onClick={() => onDeleteOvertime(ot.id)}
                           disabled={loading}
-                          className="text-slate-400 hover:text-red-600 dark:hover:text-red-400 p-0.5"
-                          title="Xoá giờ làm thêm"
+                          className="text-slate-400 hover:text-rose-600 dark:hover:text-rose-400 p-0.5 rounded hover:bg-rose-50 dark:hover:bg-rose-950/40 transition-colors"
+                          title="Xoá điều chỉnh giờ"
                         >
                           <X className="h-3 w-3" />
                         </button>
@@ -1377,10 +1440,24 @@ export function ScheduleCalendar({
 
   const [overtimeModalOpen, setOvertimeModalOpen] = useState(false);
   const [overtimeModalMode, setOvertimeModalMode] = useState<"add" | "edit">("add");
-  const [overtimeSlotContext, setOvertimeSlotContext] = useState<{ storeId: string; shiftTemplateId: string; date: string } | null>(null);
+  const [overtimeSlotContext, setOvertimeSlotContext] = useState<{
+    storeId: string;
+    shiftTemplateId: string;
+    date: string;
+    shiftName?: string;
+    shiftTime?: string;
+    shiftDuration?: number;
+    assignedEmployeeIds?: string[];
+  } | null>(null);
   const [editingOvertimeId, setEditingOvertimeId] = useState<string | null>(null);
   const [editingOvertimeInitialHours, setEditingOvertimeInitialHours] = useState<number | undefined>(undefined);
   const [editingOvertimeEmployeeId, setEditingOvertimeEmployeeId] = useState<string | undefined>(undefined);
+  const [editingOvertimeContext, setEditingOvertimeContext] = useState<{
+    shiftName?: string;
+    shiftTime?: string;
+    shiftDuration?: number;
+    date?: string;
+  } | null>(null);
   const [confirmingDeleteOvertimeId, setConfirmingDeleteOvertimeId] = useState<string | null>(null);
 
   async function submitOvertime(employeeId: string, hours: number) {
@@ -1388,13 +1465,13 @@ export function ScheduleCalendar({
 
     if (!canEditPast) {
       if (overtimeModalMode === "add" && overtimeSlotContext && overtimeSlotContext.date < todayStr) {
-        notify({ title: "Không thể thêm giờ làm thêm", body: "Bạn không có quyền chỉnh sửa ca làm việc trong quá khứ.", tone: "error" });
+        notify({ title: "Không thể điều chỉnh giờ làm", body: "Bạn không có quyền chỉnh sửa ca làm việc trong quá khứ.", tone: "error" });
         return;
       }
       if (overtimeModalMode === "edit" && editingOvertimeId) {
         const targetOt = overtimes.find((ot) => ot.id === editingOvertimeId);
         if (targetOt && targetOt.date < todayStr) {
-          notify({ title: "Không thể chỉnh sửa giờ làm thêm", body: "Bạn không có quyền chỉnh sửa ca làm việc trong quá khứ.", tone: "error" });
+          notify({ title: "Không thể điều chỉnh giờ làm", body: "Bạn không có quyền chỉnh sửa ca làm việc trong quá khứ.", tone: "error" });
           return;
         }
       }
@@ -1404,7 +1481,13 @@ export function ScheduleCalendar({
       const url = overtimeModalMode === "add" ? "/api/schedule/overtime" : `/api/schedule/overtime/${editingOvertimeId}`;
       const method = overtimeModalMode === "add" ? "POST" : "PUT";
       const body = overtimeModalMode === "add" 
-        ? { ...overtimeSlotContext, employeeId, hours }
+        ? {
+            storeId: overtimeSlotContext!.storeId,
+            shiftTemplateId: overtimeSlotContext!.shiftTemplateId,
+            date: overtimeSlotContext!.date,
+            employeeId,
+            hours,
+          }
         : { hours };
         
       if (isAdmin && onOptimisticOvertimeUpdate) {
@@ -1429,14 +1512,18 @@ export function ScheduleCalendar({
       const data = await res.json();
       
       if (!res.ok) {
-        notify({ title: "Lỗi", body: data.error || "Không thể lưu giờ làm thêm", tone: "error" });
+        notify({ title: "Lỗi", body: data.error || "Không thể lưu điều chỉnh giờ làm", tone: "error" });
         return;
       }
       
       if (data.pendingApproval) {
         notify({ title: "Chờ duyệt", body: data.message, tone: "warning" });
       } else {
-        notify({ title: "Thành công", body: "Đã lưu giờ làm thêm", tone: "success" });
+        notify({
+          title: "Thành công",
+          body: hours > 0 ? "Đã lưu giờ làm thêm (tăng ca)" : "Đã lưu giảm trừ giờ làm",
+          tone: "success",
+        });
       }
       setOvertimeModalOpen(false);
       onRefresh();
@@ -1457,7 +1544,7 @@ export function ScheduleCalendar({
     if (!canEditPast) {
       const targetOt = overtimes.find((ot) => ot.id === id);
       if (targetOt && targetOt.date < todayStr) {
-        notify({ title: "Không thể xoá giờ làm thêm", body: "Bạn không có quyền chỉnh sửa ca làm việc trong quá khứ.", tone: "error" });
+        notify({ title: "Không thể xoá điều chỉnh giờ", body: "Bạn không có quyền chỉnh sửa ca làm việc trong quá khứ.", tone: "error" });
         return;
       }
     }
@@ -2018,6 +2105,11 @@ export function ScheduleCalendar({
                                 fallbackClassName="text-[8px]"
                               />
                               <span>{store.name}</span>
+                              {store.isActive === false && (
+                                <span className="text-[10px] font-normal px-1.5 py-0.5 rounded bg-slate-200 text-slate-600 dark:bg-[#333333] dark:text-neutral-400">
+                                  Đã ngừng HĐ
+                                </span>
+                              )}
                             </div>
                           </td>
                           {visibleDates.map((date) => {
@@ -2085,6 +2177,10 @@ export function ScheduleCalendar({
                               ? primaryGroup?.name || `Ca thứ ${r + 1}`
                               : `Ca thứ ${r + 1}`;
 
+                            const isHistoricalShift =
+                              shiftOnActiveDate?.shifts.some((s) => s.isActive === false) ||
+                              (!shiftOnActiveDate && primaryGroup?.shifts.some((s) => s.isActive === false));
+
                             const rowSubtitle = shiftOnActiveDate
                               ? `${shiftOnActiveDate.startTime}-${shiftOnActiveDate.endTime}`
                               : isUniform
@@ -2094,8 +2190,15 @@ export function ScheduleCalendar({
                             return (
                               <tr key={`${store.id}-row-${r}`}>
                                 <td className="sticky left-0 z-10 border-r border-b border-slate-200 bg-white px-4 py-2 align-top dark:border-[#333333] dark:bg-[#252526] transition-colors duration-150">
-                                  <div className="font-bold text-slate-900 dark:text-white truncate transition-all duration-150" title={rowTitle}>
-                                    {rowTitle}
+                                  <div className="flex items-center gap-1.5 min-w-0">
+                                    <div className="font-bold text-slate-900 dark:text-white truncate transition-all duration-150" title={rowTitle}>
+                                      {rowTitle}
+                                    </div>
+                                    {isHistoricalShift && (
+                                      <span className="text-[9px] font-normal px-1 py-0.5 rounded bg-amber-50 text-amber-700 border border-amber-200 dark:bg-amber-950/30 dark:text-amber-400 dark:border-amber-800 shrink-0">
+                                        Lịch sử
+                                      </span>
+                                    )}
                                   </div>
                                   <div
                                     className={cn(
@@ -2169,19 +2272,26 @@ export function ScheduleCalendar({
                                                 groupForDate.shifts.some((s) => s.id === ot.shiftTemplateId) &&
                                                 ot.date === date
                                             )}
-                                            onAddOvertime={() => {
+                                            onAddOvertime={(ctx) => {
                                               setOvertimeSlotContext({
                                                 storeId: store.id,
                                                 shiftTemplateId: shiftForDate.id,
                                                 date,
+                                                shiftName: ctx.shiftName,
+                                                shiftTime: ctx.shiftTime,
+                                                shiftDuration: ctx.shiftDuration,
+                                                assignedEmployeeIds: ctx.assignedEmployeeIds,
                                               });
                                               setOvertimeModalMode("add");
                                               setOvertimeModalOpen(true);
                                             }}
-                                            onEditOvertime={(id, empId, hours) => {
+                                            onEditOvertime={(id, empId, hours, ctx) => {
                                               setEditingOvertimeId(id);
                                               setEditingOvertimeEmployeeId(empId);
                                               setEditingOvertimeInitialHours(hours);
+                                              if (ctx) {
+                                                setEditingOvertimeContext(ctx);
+                                              }
                                               setOvertimeModalMode("edit");
                                               setOvertimeModalOpen(true);
                                             }}
@@ -2335,15 +2445,26 @@ export function ScheduleCalendar({
                                     loading={loading}
                                     flashSlots={flashSlots}
                                     overtimes={overtimes.filter((ot) => ot.storeId === store.id && ot.shiftTemplateId === shift.id && ot.date === date)}
-                                    onAddOvertime={() => {
-                                      setOvertimeSlotContext({ storeId: store.id, shiftTemplateId: shift.id, date });
+                                    onAddOvertime={(ctx) => {
+                                      setOvertimeSlotContext({
+                                        storeId: store.id,
+                                        shiftTemplateId: shift.id,
+                                        date,
+                                        shiftName: ctx.shiftName,
+                                        shiftTime: ctx.shiftTime,
+                                        shiftDuration: ctx.shiftDuration,
+                                        assignedEmployeeIds: ctx.assignedEmployeeIds,
+                                      });
                                       setOvertimeModalMode("add");
                                       setOvertimeModalOpen(true);
                                     }}
-                                    onEditOvertime={(id, empId, hours) => {
+                                    onEditOvertime={(id, empId, hours, ctx) => {
                                       setEditingOvertimeId(id);
                                       setEditingOvertimeEmployeeId(empId);
                                       setEditingOvertimeInitialHours(hours);
+                                      if (ctx) {
+                                        setEditingOvertimeContext(ctx);
+                                      }
                                       setOvertimeModalMode("edit");
                                       setOvertimeModalOpen(true);
                                     }}
@@ -2452,12 +2573,18 @@ export function ScheduleCalendar({
 
       {overtimeModalOpen && (
         <OvertimeModal
+          key={
+            overtimeModalMode === "add"
+              ? `ot-add-${overtimeSlotContext?.storeId}-${overtimeSlotContext?.shiftTemplateId}-${overtimeSlotContext?.date}`
+              : `ot-edit-${editingOvertimeId}`
+          }
           isOpen={overtimeModalOpen}
           onClose={() => {
             setOvertimeModalOpen(false);
             setEditingOvertimeId(null);
             setEditingOvertimeEmployeeId(undefined);
             setEditingOvertimeInitialHours(undefined);
+            setEditingOvertimeContext(null);
           }}
           onSubmit={submitOvertime}
           employees={employees}
@@ -2479,6 +2606,11 @@ export function ScheduleCalendar({
           mode={overtimeModalMode}
           initialEmployeeId={editingOvertimeEmployeeId}
           initialHours={editingOvertimeInitialHours}
+          shiftName={overtimeModalMode === "add" ? overtimeSlotContext?.shiftName : editingOvertimeContext?.shiftName}
+          shiftTime={overtimeModalMode === "add" ? overtimeSlotContext?.shiftTime : editingOvertimeContext?.shiftTime}
+          shiftDuration={overtimeModalMode === "add" ? overtimeSlotContext?.shiftDuration : editingOvertimeContext?.shiftDuration}
+          assignedEmployeeIds={overtimeSlotContext?.assignedEmployeeIds}
+          date={overtimeModalMode === "add" ? overtimeSlotContext?.date : editingOvertimeContext?.date}
         />
       )}
 
@@ -2489,8 +2621,8 @@ export function ScheduleCalendar({
               <CardTitle className="text-lg">Xác nhận xoá</CardTitle>
             </CardHeader>
             <CardContent className="pt-6 space-y-4">
-              <p className="text-sm text-slate-600">
-                Bạn có chắc chắn muốn xoá giờ làm thêm này?
+              <p className="text-sm text-slate-600 dark:text-neutral-400">
+                Bạn có chắc chắn muốn xoá bản ghi điều chỉnh giờ làm này?
               </p>
               <div className="flex justify-end gap-3 pt-2">
                 <Button variant="outline" onClick={() => setConfirmingDeleteOvertimeId(null)} disabled={loading}>

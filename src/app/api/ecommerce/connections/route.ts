@@ -35,7 +35,7 @@ export async function POST(request: Request) {
 
   try {
     const body = await request.json();
-    const { platform, shopId, shopName, accessToken, autoSyncStock, autoSyncOrders } = body;
+    const { platform, shopId, shopName, accessToken, autoSyncStock, autoSyncOrders, isActive } = body;
 
     if (!platform || !shopId || !shopName) {
       return NextResponse.json({ error: "Thiếu thông tin sàn TMĐT hoặc Shop ID" }, { status: 400 });
@@ -57,14 +57,14 @@ export async function POST(request: Request) {
         accessToken: accessToken || null,
         autoSyncStock: autoSyncStock ?? true,
         autoSyncOrders: autoSyncOrders ?? true,
-        isActive: true,
+        isActive: isActive !== undefined ? isActive : true,
       },
       update: {
         shopName: shopName.trim(),
         accessToken: accessToken || undefined,
         autoSyncStock: autoSyncStock !== undefined ? autoSyncStock : true,
         autoSyncOrders: autoSyncOrders !== undefined ? autoSyncOrders : true,
-        isActive: true,
+        isActive: isActive !== undefined ? isActive : true,
       },
     });
 
@@ -74,3 +74,39 @@ export async function POST(request: Request) {
     return NextResponse.json({ error: "Lỗi lưu kết nối sàn TMĐT: " + err.message }, { status: 500 });
   }
 }
+
+// DELETE /api/ecommerce/connections?id=xxx - Disconnect a shop
+export async function DELETE(request: Request) {
+  const { error, companyId } = await requireAuth(["OWNER", "ADMIN"], {
+    module: "revenue",
+    action: "DELETE",
+  });
+  if (error || !companyId) return error;
+
+  try {
+    const url = new URL(request.url);
+    const id = url.searchParams.get("id");
+
+    if (!id) {
+      return NextResponse.json({ error: "Thiếu ID kết nối sàn" }, { status: 400 });
+    }
+
+    const existing = await prisma.ecommerceConnection.findFirst({
+      where: { id, companyId },
+    });
+
+    if (!existing) {
+      return NextResponse.json({ error: "Không tìm thấy kết nối sàn TMĐT" }, { status: 404 });
+    }
+
+    await prisma.ecommerceConnection.delete({
+      where: { id },
+    });
+
+    return NextResponse.json({ success: true, message: "Đã ngắt kết nối gian hàng thành công" });
+  } catch (err: any) {
+    console.error("DELETE /api/ecommerce/connections error:", err);
+    return NextResponse.json({ error: "Lỗi ngắt kết nối sàn TMĐT: " + err.message }, { status: 500 });
+  }
+}
+

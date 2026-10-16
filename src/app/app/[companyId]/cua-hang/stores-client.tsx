@@ -329,8 +329,8 @@ export default function StoresClient({ canEdit, canDelete }: { canEdit?: boolean
     }
     const approved = await confirm({
       title: `Xóa cửa hàng "${storeName}"?`,
-      description: "Cửa hàng này sẽ bị ẩn khỏi hệ thống và không còn dùng để xếp ca.",
-      confirmLabel: "Xóa cửa hàng",
+      description: "Cửa hàng này sẽ ngừng hoạt động. Toàn bộ ca làm việc đã có nhân viên làm trong quá khứ sẽ được bảo tồn nguyên vẹn trên Lịch xếp ca và Bảng giờ làm. Các ca chưa xếp hoặc ở tương lai sẽ được làm sạch.",
+      confirmLabel: "Ngừng hoạt động & Xóa",
       cancelLabel: "Huỷ",
       tone: "destructive",
     });

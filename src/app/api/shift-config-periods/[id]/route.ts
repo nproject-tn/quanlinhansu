@@ -213,7 +213,11 @@ export async function DELETE(request: Request, { params }: Params) {
     return NextResponse.json({ error: "Bảng cấu hình ca không tồn tại" }, { status: 404 });
   }
 
-  const todayStr = format(new Date(), "yyyy-MM-dd");
+  const now = new Date();
+  now.setUTCHours(now.getUTCHours() + 7);
+  const todayStr = format(now, "yyyy-MM-dd");
+  const todayDate = parseDateOnly(todayStr);
+
   const canEditPast = user?.role === "OWNER" || user?.role === "ADMIN" || hasPermission(user?.role || "", permissions, "shift_config", "EDIT_PAST");
   if (!canEditPast && formatDateOnly(existingPeriod.endDate) < todayStr) {
     return NextResponse.json({ error: "Bạn không có quyền xoá bảng cấu hình ca hoàn toàn trong quá khứ." }, { status: 403 });
@@ -232,44 +236,112 @@ export async function DELETE(request: Request, { params }: Params) {
     }
   }
 
-  const assignmentCount = await prisma.shiftAssignment.count({
+  // Lấy toàn bộ shift template thuộc kỳ cấu hình này
+  const templatesInPeriod = await prisma.shiftTemplate.findMany({
+    where: { periodId: id, companyId },
+    select: { id: true, name: true },
+  });
+  const templateIds = templatesInPeriod.map((t) => t.id);
+
+  // Đếm ca trong quá khứ có nhân viên làm (date <= todayDate và employeeId != null)
+  const pastAssignmentsCount = await prisma.shiftAssignment.count({
     where: {
       companyId,
-      shiftTemplate: { periodId: id },
+      shiftTemplateId: { in: templateIds },
+      date: { lte: todayDate },
+      employeeId: { not: null },
     },
   });
 
-  if (assignmentCount > 0 && !confirmCascade) {
+  // Đếm ca trong tương lai (date > todayDate)
+  const futureAssignmentsCount = await prisma.shiftAssignment.count({
+    where: {
+      companyId,
+      shiftTemplateId: { in: templateIds },
+      date: { gt: todayDate },
+    },
+  });
+
+  if (futureAssignmentsCount > 0 && !confirmCascade) {
     return NextResponse.json(
       {
         warning: true,
         requiresConfirmation: true,
-        assignmentCount,
-        message: `Bảng cấu hình ca "${existingPeriod.name}" đang có ${assignmentCount} lượt phân công nhân viên trên Lịch xếp ca trong khoảng ngày ${formatDateVN(formatDateOnly(existingPeriod.startDate))} - ${formatDateVN(formatDateOnly(existingPeriod.endDate))}. Nếu bạn xoá bảng này, toàn bộ ${assignmentCount} ca đã xếp sẽ bị xoá hoàn toàn khỏi Lịch xếp ca để tránh lỗi ca vô hình. Bạn có chắc chắn muốn xoá?`,
+        assignmentCount: futureAssignmentsCount,
+        pastAssignmentsCount,
+        message: `Bảng cấu hình ca "${existingPeriod.name}" đang có ${futureAssignmentsCount} lượt phân công nhân viên ở tương lai. Nếu xoá bảng này, các ca ở tương lai sẽ bị làm sạch.${pastAssignmentsCount > 0 ? ` Toàn bộ ${pastAssignmentsCount} ca đã làm trong quá khứ sẽ được bảo tồn nguyên vẹn trên Lịch xếp ca và Bảng giờ làm.` : ""} Bạn có chắc chắn muốn xoá?`,
       },
       { status: 409 }
     );
   }
 
-  // Delete assignments for all templates in this period
-  if (assignmentCount > 0) {
+  // 1. Xoá các ca làm việc trong tương lai của các ca thuộc kỳ này
+  if (futureAssignmentsCount > 0) {
     await prisma.shiftAssignment.deleteMany({
       where: {
         companyId,
-        shiftTemplate: { periodId: id },
+        shiftTemplateId: { in: templateIds },
+        date: { gt: todayDate },
       },
     });
   }
 
-  // Delete staffing overrides for all templates in this period
-  await prisma.staffingOverride.deleteMany({
+  // 2. Xoá các slot trống chưa có người làm (employeeId: null)
+  await prisma.shiftAssignment.deleteMany({
     where: {
       companyId,
-      shiftTemplate: { periodId: id },
+      shiftTemplateId: { in: templateIds },
+      employeeId: null,
     },
   });
 
-  // Delete period (cascades to delete shiftTemplates and staffingRules)
+  // 3. Xoá staffing overrides và staffing rules cho các template trong kỳ này
+  await prisma.staffingOverride.deleteMany({
+    where: {
+      companyId,
+      shiftTemplateId: { in: templateIds },
+    },
+  });
+  await prisma.staffingRule.deleteMany({
+    where: {
+      shiftTemplateId: { in: templateIds },
+    },
+  });
+
+  // 4. Tìm các template có phân công thực tế trong quá khứ
+  const templatesWithPast = await prisma.shiftAssignment.findMany({
+    where: {
+      companyId,
+      shiftTemplateId: { in: templateIds },
+      date: { lte: todayDate },
+      employeeId: { not: null },
+    },
+    select: { shiftTemplateId: true },
+    distinct: ["shiftTemplateId"],
+  });
+  const pastTemplateIds = templatesWithPast.map((t) => t.shiftTemplateId);
+  const noPastTemplateIds = templateIds.filter((tId) => !pastTemplateIds.includes(tId));
+
+  // 5. Đối với các template có ca quá khứ: ngắt liên kết khỏi period (periodId = null) và đặt isActive = false
+  // Nhờ đó, khi period bị xoá, Prisma/DB cascade sẽ KHÔNG xoá các template này cũng như các ca phân công quá khứ!
+  if (pastTemplateIds.length > 0) {
+    await prisma.shiftTemplate.updateMany({
+      where: { id: { in: pastTemplateIds }, companyId },
+      data: {
+        periodId: null,
+        isActive: false,
+      },
+    });
+  }
+
+  // 6. Đối với các template không có ca quá khứ nào, xoá bỏ
+  if (noPastTemplateIds.length > 0) {
+    await prisma.shiftTemplate.deleteMany({
+      where: { id: { in: noPastTemplateIds }, companyId },
+    });
+  }
+
+  // 7. Xoá bảng cấu hình ca (không còn cascade vào các template lịch sử đã được ngắt ở bước 5)
   await prisma.shiftConfigPeriod.delete({
     where: { id },
   });
@@ -286,17 +358,22 @@ export async function DELETE(request: Request, { params }: Params) {
       targetType: "ShiftConfigPeriod",
       targetId: id,
       targetName: existingPeriod.name,
-      description: assignmentCount > 0
-        ? `Đã xóa bảng cấu hình ca "${existingPeriod.name}" và làm sạch ${assignmentCount} lượt xếp ca trên lịch`
+      description: pastAssignmentsCount > 0
+        ? `Đã xóa bảng cấu hình ca "${existingPeriod.name}", làm sạch ${futureAssignmentsCount} ca tương lai và bảo tồn ${pastAssignmentsCount} ca quá khứ trên Lịch xếp ca`
         : `Đã xóa bảng cấu hình ca "${existingPeriod.name}"`,
+      details: {
+        pastAssignmentsPreserved: pastAssignmentsCount,
+        futureAssignmentsDeleted: futureAssignmentsCount,
+      },
     });
   }
 
   return NextResponse.json({
     success: true,
-    message: assignmentCount > 0
-      ? `Đã xóa bảng cấu hình ca "${existingPeriod.name}" và làm sạch ${assignmentCount} ca đã xếp tương ứng.`
+    message: pastAssignmentsCount > 0
+      ? `Đã xóa bảng cấu hình ca "${existingPeriod.name}". Đã bảo tồn ${pastAssignmentsCount} ca làm việc trong quá khứ trên Lịch xếp ca.`
       : `Đã xóa bảng cấu hình ca "${existingPeriod.name}"`,
-    deletedAssignmentsCount: assignmentCount,
+    preservedPastCount: pastAssignmentsCount,
+    deletedFutureCount: futureAssignmentsCount,
   });
 }

@@ -40,4 +40,10 @@ yarn-error.log*
 *.tsbuildinfo
 next-env.d.ts
 
+# scratch & temp uploads
+/scratch/
+*.xlsx
+*.dump
+/anh man hinh/
+
 /src/generated/prisma

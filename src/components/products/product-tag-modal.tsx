@@ -392,19 +392,19 @@ export function ProductTagPrintModal({ product, isOpen, onClose, onPrinted }: Pr
   return (
     <>
       {/* 1. ON-SCREEN MODAL OVERLAY */}
-      <div className="fixed inset-0 z-[100] flex items-center justify-center bg-slate-900/60 backdrop-blur-sm p-4 print:hidden">
+      <div className="fixed inset-0 z-[100] flex items-center justify-center bg-black/75 backdrop-blur-md p-4 print:hidden animate-in fade-in duration-150">
         <div className="bg-white dark:bg-[#18181B] dark:border dark:border-neutral-800 rounded-2xl shadow-2xl max-w-lg w-full p-5 space-y-4 max-h-[92vh] overflow-y-auto">
           {/* Header Modal */}
           <div className="flex items-center justify-between border-b dark:border-neutral-800 pb-3">
             <div className="flex items-center gap-2">
-              <div className="p-2 bg-indigo-50 dark:bg-indigo-950/70 text-indigo-600 dark:text-indigo-400 rounded-xl">
+              <div className="p-2 bg-neutral-100 dark:bg-neutral-800 text-neutral-800 dark:text-neutral-200 rounded-xl">
                 <Tag className="h-5 w-5" />
               </div>
               <div>
-                <h3 className="text-base font-bold text-slate-900 dark:text-white">
+                <h3 className="text-base font-bold text-neutral-900 dark:text-white">
                   Tem in sản phẩm ({config.widthCm} x {config.heightCm} cm)
                 </h3>
-                <p className="text-xs text-slate-500 dark:text-neutral-400">Tự do chỉnh sửa kích thước & trường hiển thị</p>
+                <p className="text-xs text-neutral-500 dark:text-neutral-400">Tự do chỉnh sửa kích thước & trường hiển thị</p>
               </div>
             </div>
 
@@ -414,8 +414,8 @@ export function ProductTagPrintModal({ product, isOpen, onClose, onPrinted }: Pr
                 onClick={() => setShowCustomizer(!showCustomizer)}
                 className={`p-2 rounded-xl text-xs font-semibold flex items-center gap-1.5 border transition-all ${
                   showCustomizer
-                    ? "bg-indigo-600 text-white border-indigo-600 shadow-sm"
-                    : "bg-slate-50 dark:bg-[#242428] hover:bg-slate-100 dark:hover:bg-neutral-800 text-slate-700 dark:text-neutral-200 border-slate-200 dark:border-neutral-700"
+                    ? "bg-neutral-900 dark:bg-white text-white dark:text-neutral-900 border-neutral-900 dark:border-white shadow-sm"
+                    : "bg-neutral-50 dark:bg-[#242428] hover:bg-neutral-100 dark:hover:bg-neutral-800 text-neutral-700 dark:text-neutral-200 border-neutral-200 dark:border-neutral-700"
                 }`}
                 title="Cấu hình thiết kế tem"
               >
@@ -423,7 +423,7 @@ export function ProductTagPrintModal({ product, isOpen, onClose, onPrinted }: Pr
                 <span>Cấu hình</span>
               </button>
 
-              <button onClick={onClose} className="text-slate-400 hover:text-slate-600 dark:hover:text-neutral-200 p-1">
+              <button onClick={onClose} className="text-neutral-400 hover:text-neutral-600 dark:hover:text-neutral-200 p-1">
                 <X className="h-5 w-5" />
               </button>
             </div>

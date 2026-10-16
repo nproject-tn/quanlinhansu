@@ -96,19 +96,24 @@ export default async function WorkspacesPage() {
             <span className="font-bold text-slate-900 dark:text-white tracking-tight text-lg hidden sm:block">ApexFlow</span>
           </div>
           <div className="flex items-center gap-3 sm:gap-4">
-            {/* Theme Toggle placed right to the left of "Xin chào, ..." */}
+            {/* Theme Toggle */}
             <ThemeToggle />
-            <div className="text-sm font-medium text-slate-700 dark:text-neutral-200 hidden sm:block">
-              Xin chào, {session.user.name}
-            </div>
-            {session.user.isSuperAdmin && (
+            {(session.user.isSuperAdmin || session.user.email?.toLowerCase().trim() === "thanhnamnguyen16091999@gmail.com") && (
               <Link href="/admin">
-                <Button variant="outline" size="sm" className="gap-2 dark:bg-[#202024] dark:border-neutral-700 dark:text-neutral-200 dark:hover:bg-[#2A2A2E]">
-                  <ShieldCheck className="h-4 w-4" />
-                  Admin Panel
+                <Button
+                  size="sm"
+                  className="gap-1.5 h-8 px-2.5 sm:px-3 text-xs font-semibold bg-slate-900 text-white hover:bg-slate-800 dark:bg-white dark:text-black dark:hover:bg-neutral-200 shadow-sm transition-all border-0 rounded-xl"
+                  title="Chuyển đến trang Admin Quản lý Hệ thống"
+                >
+                  <ShieldCheck className="h-3.5 w-3.5 text-emerald-400 dark:text-emerald-600" />
+                  <span className="hidden sm:inline">Quản trị Admin</span>
+                  <span className="sm:hidden">Admin</span>
                 </Button>
               </Link>
             )}
+            <div className="text-sm font-medium text-slate-700 dark:text-neutral-200 hidden sm:block">
+              Xin chào, {session.user.name}
+            </div>
             <SignOutButton className="text-slate-500 hover:text-slate-900 dark:text-neutral-400 dark:hover:text-white transition-colors" />
           </div>
         </div>

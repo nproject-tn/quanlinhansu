@@ -46,14 +46,24 @@ export async function GET(request: Request) {
     const dates = getDaysInRange(start, end);
     const isEmployee = session!.user.role === "EMPLOYEE";
 
-    let allStores: { id: string; name: string; logoUrl?: string | null; maxHoursPerDay: number | null; maxShiftsPerDay: number | null }[];
+    let allStores: { id: string; name: string; logoUrl?: string | null; maxHoursPerDay: number | null; maxShiftsPerDay: number | null; isActive?: boolean }[];
     try {
       allStores = await prisma.store.findMany({
         where: {
           companyId,
-          isActive: true,
+          OR: [
+            { isActive: true },
+            {
+              shiftAssignments: {
+                some: {
+                  date: { gte: start, lte: end },
+                  employeeId: { not: null },
+                },
+              },
+            },
+          ],
         },
-        select: { id: true, name: true, logoUrl: true, maxHoursPerDay: true, maxShiftsPerDay: true },
+        select: { id: true, name: true, logoUrl: true, maxHoursPerDay: true, maxShiftsPerDay: true, isActive: true },
         orderBy: [{ sortOrder: "asc" }, { name: "asc" }],
       });
     } catch (storeError) {
@@ -64,9 +74,19 @@ export async function GET(request: Request) {
       allStores = await prisma.store.findMany({
         where: {
           companyId,
-          isActive: true,
+          OR: [
+            { isActive: true },
+            {
+              shiftAssignments: {
+                some: {
+                  date: { gte: start, lte: end },
+                  employeeId: { not: null },
+                },
+              },
+            },
+          ],
         },
-        select: { id: true, name: true, maxHoursPerDay: true, maxShiftsPerDay: true },
+        select: { id: true, name: true, maxHoursPerDay: true, maxShiftsPerDay: true, isActive: true },
         orderBy: [{ sortOrder: "asc" }, { name: "asc" }],
       });
     }
@@ -116,6 +136,7 @@ export async function GET(request: Request) {
               shiftAssignments: {
                 some: {
                   date: { gte: start, lte: end },
+                  employeeId: { not: null },
                 },
               },
             },
@@ -125,6 +146,7 @@ export async function GET(request: Request) {
           id: true,
           storeId: true,
           periodId: true,
+          isActive: true,
           period: {
             select: {
               id: true,
@@ -178,11 +200,21 @@ export async function GET(request: Request) {
       }),
       prisma.employee.findMany({
         where: {
-          stores: { some: { storeId: { in: storeIds } } },
-          OR: [
-            { isArchived: false, deletedAt: null },
-            { shiftAssignments: { some: { date: { gte: start, lte: end } } } }
-          ]
+          companyId,
+          AND: [
+            {
+              OR: [
+                { stores: { some: { storeId: { in: storeIds } } } },
+                { shiftAssignments: { some: { storeId: { in: storeIds }, date: { gte: start, lte: end } } } },
+              ],
+            },
+            {
+              OR: [
+                { isArchived: false, deletedAt: null },
+                { shiftAssignments: { some: { date: { gte: start, lte: end } } } },
+              ],
+            },
+          ],
         },
         select: {
           id: true,
@@ -259,6 +291,7 @@ export async function GET(request: Request) {
         endTime: s.endTime,
         durationHours: s.durationHours,
         sortOrder: s.sortOrder,
+        isActive: s.isActive,
       };
     });
 

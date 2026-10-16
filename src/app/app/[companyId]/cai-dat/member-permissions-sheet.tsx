@@ -221,7 +221,7 @@ export function MemberPermissionsSheet({
   return createPortal(
     <>
       <div 
-        className="fixed inset-0 z-[120] h-[100dvh] w-[100vw] bg-slate-950/50 backdrop-blur-xs transition-opacity animate-in fade-in duration-200"
+        className="fixed inset-0 z-[120] h-[100dvh] w-[100vw] bg-black/75 backdrop-blur-md transition-opacity animate-in fade-in duration-200"
         onClick={onClose}
       />
       

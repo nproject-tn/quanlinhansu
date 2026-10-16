@@ -204,7 +204,7 @@ export function RolesManagement({
       </Card>
 
       {isOpen && mounted && createPortal(
-        <div className="fixed inset-0 z-[120] flex items-center justify-center bg-slate-950/60 p-4 animate-in fade-in backdrop-blur-sm">
+        <div className="fixed inset-0 z-[120] flex items-center justify-center bg-black/75 p-4 animate-in fade-in duration-150 backdrop-blur-md">
           <div className="bg-white dark:bg-[#18181B] border border-slate-200 dark:border-neutral-800 rounded-2xl shadow-2xl w-full max-w-md max-h-[90vh] flex flex-col animate-in slide-in-from-bottom-4 overflow-hidden">
             <div className="p-6 border-b border-slate-100 dark:border-neutral-800 bg-white dark:bg-[#202024] shrink-0">
               <h3 className="text-lg font-bold text-slate-900 dark:text-white">{editingRole ? "Sửa vai trò" : "Tạo vai trò mới"}</h3>

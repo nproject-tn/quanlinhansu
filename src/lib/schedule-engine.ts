@@ -18,6 +18,7 @@ export type ShiftTime = {
   endTime: string;
   durationHours: number;
   sortOrder: number;
+  isActive?: boolean;
 };
 
 export type AssignmentSlot = {
@@ -239,6 +240,25 @@ export function buildAssignmentSlots(
       for (const shift of storeShifts) {
         const existingForShiftDate = existingByShiftDate.get(`${store.id}|${shift.id}|${dateStr}`) ?? [];
         const hasExisting = existingForShiftDate.length > 0;
+
+        // Nếu ca làm đã ngừng hoạt động (inactive/đã xóa):
+        if (shift.isActive === false) {
+          if (!hasExisting) continue;
+          // Chỉ sinh slot cho các ca thực tế đã phân công, không sinh slot trống
+          for (const item of existingForShiftDate) {
+            slots.push({
+              storeId: store.id,
+              shiftTemplateId: shift.id,
+              date,
+              slotIndex: item.slotIndex,
+              requiredStaff: existingForShiftDate.length,
+              employeeId: item.employeeId ?? null,
+              assignmentId: item.id,
+              faults: item.faults,
+            });
+          }
+          continue;
+        }
 
         // Kiểm tra xem ca làm này có áp dụng cho ngày này không
         if (shift.periodStartDate && shift.periodEndDate) {

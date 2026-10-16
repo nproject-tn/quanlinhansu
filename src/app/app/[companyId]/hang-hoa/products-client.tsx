@@ -13,6 +13,9 @@ import { useConfirmDialog } from "@/components/confirm/confirm-dialog-provider";
 import {
   Package,
   Plus,
+  PlusCircle,
+  Receipt,
+  Coins,
   Search,
   Download,
   Barcode,
@@ -52,12 +55,18 @@ import {
   FileCheck,
   Camera,
   Boxes,
+  Calculator,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { FastInfoTooltip } from "@/components/ui/fast-info-tooltip";
+import { ProductSearchCombobox } from "@/components/products/product-search-combobox";
 import { ProductTagPrintModal } from "@/components/products/product-tag-modal";
 import { BatchLabelPrintModal } from "@/components/products/batch-label-modal";
+import type { CostType, PricingStrategy, CostBreakdown } from "@/lib/pricing-engine";
 import {
   generateSku,
+  generateDynamicSku,
+  getClassificationOptionCode,
   generateEan8Barcode,
   getColorCode,
   getSizeCode,
@@ -65,6 +74,7 @@ import {
   generateRandomNumericCode,
   getRandomCapitalLetter,
   getUniqueItemCode,
+  generateCollectionCode,
 } from "@/lib/sku-engine";
 
 type Category = {
@@ -102,6 +112,9 @@ type FactoryOrderItem = {
   orderQuantity: number;
   qcPassedQuantity?: number;
   qcFailedQuantity?: number;
+  unitCost?: number;
+  totalCost?: number;
+  suggestedPrice?: number;
 };
 
 type FactoryOrder = {
@@ -118,6 +131,14 @@ type FactoryOrder = {
   orderQuantity: number;
   qcPassedQuantity: number;
   qcFailedQuantity: number;
+  costType?: "MANUFACTURED" | "PURCHASED";
+  costBreakdown?: any;
+  targetMargin?: number;
+  unitCost?: number;
+  shippingCost?: number;
+  otherCost?: number;
+  totalCost?: number;
+  suggestedPrice?: number;
   orderDate: string;
   expectedDate: string;
   receivedDate?: string;
@@ -128,21 +149,40 @@ type FactoryOrder = {
   items?: FactoryOrderItem[];
 };
 
+type ProductCollection = {
+  id: string;
+  name: string;
+  code: string;
+  description?: string | null;
+  _count?: { products: number };
+};
+
 type Product = {
   id: string;
   name: string;
   brandName?: string | null;
   brandCode?: string | null;
+  collectionId?: string | null;
+  collectionName?: string | null;
+  collectionCode?: string | null;
+  collection?: { id: string; name: string; code: string } | null;
   itemCode: string;
   colorName?: string | null;
   colorCode?: string | null;
   sizeName?: string | null;
   sizeCode?: string | null;
+  classificationAttributes?: Array<{ groupName: string; optionName: string; code: string }> | null;
   sku: string;
   barcode: string;
   unit: string;
   costPrice: number;
   sellingPrice: number;
+  suggestedPrice?: number | null;
+  costType?: "MANUFACTURED" | "PURCHASED";
+  costBreakdown?: any;
+  targetMargin?: number | null;
+  pricingStrategy?: "MARGIN" | "MARKUP" | null;
+  channelPrices?: Record<string, number> | null;
   quantity?: number;
   imageUrl?: string | null;
   description?: string | null;
@@ -157,6 +197,7 @@ type ProductsData = {
   products: Product[];
   categories: Category[];
   manufacturers: Manufacturer[];
+  collections?: ProductCollection[];
 };
 
 type BatchLabelConfig = {
@@ -259,6 +300,7 @@ export function ProductsClient({
   const initialProducts = data?.products ?? [];
   const categories = data?.categories ?? [];
   const manufacturers = data?.manufacturers ?? [];
+  const collections = data?.collections ?? [];
 
   // Local state for stock quantities override (for live updates on QC completion)
   const [localStockOverrides, setLocalStockOverrides] = useState<Record<string, number>>({});
@@ -295,6 +337,14 @@ export function ProductsClient({
   );
 
   const factoryOrders = useMemo(() => poData?.orders ?? [], [poData]);
+
+  // Cấu hình Chi phí cố định hàng tháng (mặt bằng, nhân sự, điện nước, kho bãi)
+  const { data: fixedCostsData } = useSWR<{
+    config?: any;
+    totalMonthlyFixedCost?: number;
+    unitFixedCost?: number;
+  }>(`/api/finance/fixed-costs`, fetcher);
+  const unitFixedCost = fixedCostsData?.unitFixedCost || 0;
 
 
   const products = useMemo(() => {
@@ -425,6 +475,8 @@ export function ProductsClient({
     colorName: string;
     sizeName: string;
     orderQuantity: number;
+    unitCost?: number;
+    lineTotalCost?: number;
   };
 
   const [poMfrName, setPoMfrName] = useState("");
@@ -432,28 +484,80 @@ export function ProductsClient({
   const [poExpectedDate, setPoExpectedDate] = useState("");
   const [poNotes, setPoNotes] = useState("");
 
+  // Cấu thành Chi phí & Định giá Đơn đặt NSX theo Cụm Sản phẩm
+  type CustomCostItem = {
+    id: string;
+    name: string;
+    amount: number;
+  };
+
+  const [poTargetMargin, setPoTargetMargin] = useState<string>("30");
+
+  // Chi phí tùy chỉnh và giá gộp theo từng cụm sản phẩm (5 ký tự đầu)
+  const [poClusterCosts, setPoClusterCosts] = useState<Record<string, CustomCostItem[]>>({});
+  const [poClusterMargins, setPoClusterMargins] = useState<Record<string, string>>({});
+  const [poClusterBatchInputs, setPoClusterBatchInputs] = useState<Record<string, string>>({});
+  const [hoveredTableCluster, setHoveredTableCluster] = useState<string | null>(null);
+
   const [poItems, setPoItems] = useState<PoItemInput[]>([
-    { id: "item-init-1", productId: "", productName: "", sku: "", colorName: "", sizeName: "", orderQuantity: 100 }
+    { id: "item-init-1", productId: "", productName: "", sku: "", colorName: "", sizeName: "", orderQuantity: 100, unitCost: 0, lineTotalCost: 0 }
   ]);
 
-  const addPoItemRow = () => {
+  const getClusterKey = useCallback((sku: string, id: string) => {
+    const clean = (sku || "").trim().toUpperCase();
+    if (clean.length >= 5) return clean.slice(0, 5);
+    if (clean.length > 0) return clean;
+    return `TEMP_${id}`;
+  }, []);
+
+  const addPoItemRow = useCallback(() => {
     setPoItems((prev) => [
       ...prev,
-      { id: `item-${Date.now()}-${prev.length}`, productId: "", productName: "", sku: "", colorName: "", sizeName: "", orderQuantity: 100 }
+      { id: `item-${Date.now()}-${prev.length}`, productId: "", productName: "", sku: "", colorName: "", sizeName: "", orderQuantity: 100, unitCost: 0, lineTotalCost: 0 }
     ]);
-  };
+  }, []);
 
-  const removePoItemRow = (id: string) => {
+  const addVariantToCluster = useCallback((clusterKey: string, sampleSku: string, productName: string) => {
+    const prefix = sampleSku && sampleSku.length >= 5 ? sampleSku.slice(0, 5).toUpperCase() : (clusterKey.startsWith("TEMP_") ? "" : clusterKey);
+    setPoItems((prev) => [
+      ...prev,
+      {
+        id: `item-${Date.now()}-${prev.length}`,
+        productId: "",
+        productName: productName || "",
+        sku: prefix,
+        colorName: "",
+        sizeName: "",
+        orderQuantity: 100,
+        unitCost: 0,
+        lineTotalCost: 0,
+      }
+    ]);
+  }, []);
+
+  const removePoItemRow = useCallback((id: string) => {
     setPoItems((prev) => (prev.length > 1 ? prev.filter((i) => i.id !== id) : prev));
-  };
+  }, []);
 
-  const updatePoItemRow = (id: string, field: keyof PoItemInput, val: any) => {
-    setPoItems((prev) =>
-      prev.map((item) => {
+  const removeCluster = useCallback((clusterKey: string) => {
+    setPoItems((prev) => {
+      const remaining = prev.filter((i) => getClusterKey(i.sku, i.id) !== clusterKey);
+      if (remaining.length === 0) {
+        return [{ id: `item-${Date.now()}`, productId: "", productName: "", sku: "", colorName: "", sizeName: "", orderQuantity: 100, unitCost: 0, lineTotalCost: 0 }];
+      }
+      return remaining;
+    });
+  }, [getClusterKey]);
+
+  const updatePoItemRow = useCallback((id: string, field: keyof PoItemInput, val: any) => {
+    setPoItems((prev) => {
+      return prev.map((item) => {
         if (item.id !== id) return item;
         if (field === "productId") {
           const prod = products.find((p) => p.id === val);
           if (prod) {
+            const unit = prod.costPrice > 0 ? prod.costPrice : (item.unitCost || 0);
+            const qty = Number(item.orderQuantity) || 100;
             return {
               ...item,
               productId: val,
@@ -461,13 +565,186 @@ export function ProductsClient({
               sku: prod.sku,
               colorName: prod.colorName || "",
               sizeName: prod.sizeName || "",
+              unitCost: unit,
+              lineTotalCost: unit * qty,
             };
           }
         }
+        if (field === "orderQuantity") {
+          const qty = Number(val) || 0;
+          let unit = item.unitCost || 0;
+          let lineTotal = item.lineTotalCost || 0;
+          if (unit > 0) {
+            lineTotal = Math.round(unit * qty);
+          } else if (lineTotal > 0 && qty > 0) {
+            unit = Math.round(lineTotal / qty);
+          }
+          return { ...item, orderQuantity: qty, unitCost: unit, lineTotalCost: lineTotal };
+        }
+        if (field === "lineTotalCost") {
+          const lineTotal = parseFloat(val) || 0;
+          const qty = Number(item.orderQuantity) || 0;
+          const unit = qty > 0 ? Math.round(lineTotal / qty) : 0;
+          return { ...item, lineTotalCost: lineTotal, unitCost: unit };
+        }
+        if (field === "unitCost") {
+          const unit = parseFloat(val) || 0;
+          const qty = Number(item.orderQuantity) || 0;
+          const lineTotal = Math.round(unit * qty);
+          return { ...item, unitCost: unit, lineTotalCost: lineTotal };
+        }
         return { ...item, [field]: val };
-      })
-    );
-  };
+      });
+    });
+  }, [products]);
+
+  // Thêm chi phí tùy chỉnh cho cụm
+  const addCustomCostToCluster = useCallback((clusterKey: string) => {
+    setPoClusterCosts((prev) => {
+      const existing = prev[clusterKey] || [];
+      return {
+        ...prev,
+        [clusterKey]: [
+          ...existing,
+          { id: `cost-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`, name: "", amount: 0 }
+        ]
+      };
+    });
+  }, []);
+
+  const updateCustomCost = useCallback((clusterKey: string, costId: string, field: "name" | "amount", val: any) => {
+    setPoClusterCosts((prev) => {
+      const existing = prev[clusterKey] || [];
+      return {
+        ...prev,
+        [clusterKey]: existing.map((c) => (c.id === costId ? { ...c, [field]: val } : c))
+      };
+    });
+  }, []);
+
+  const removeCustomCost = useCallback((clusterKey: string, costId: string) => {
+    setPoClusterCosts((prev) => {
+      const existing = prev[clusterKey] || [];
+      return {
+        ...prev,
+        [clusterKey]: existing.filter((c) => c.id !== costId)
+      };
+    });
+  }, []);
+
+  // Phân bổ đều giá gộp nguyên chiếc cho toàn bộ cụm sản phẩm
+  const applyClusterBatchTotalCost = useCallback((clusterKey: string, valStr: string) => {
+    setPoClusterBatchInputs((prev) => ({ ...prev, [clusterKey]: valStr }));
+    const totalAmount = parseFloat(valStr) || 0;
+    setPoItems((prev) => {
+      const clusterItems = prev.filter((i) => getClusterKey(i.sku, i.id) === clusterKey);
+      const clusterTotalQty = clusterItems.reduce((acc, i) => acc + (Number(i.orderQuantity) || 0), 0);
+      if (totalAmount >= 0 && clusterTotalQty > 0) {
+        const avgUnit = Math.round(totalAmount / clusterTotalQty);
+        return prev.map((item) => {
+          if (getClusterKey(item.sku, item.id) !== clusterKey) return item;
+          const qty = Number(item.orderQuantity) || 0;
+          return {
+            ...item,
+            unitCost: avgUnit,
+            lineTotalCost: Math.round(avgUnit * qty),
+          };
+        });
+      }
+      return prev;
+    });
+  }, [getClusterKey]);
+
+  // Gom nhóm danh sách sản phẩm theo mã 5 ký tự đầu (Product Cluster)
+  const poClusters = useMemo(() => {
+    const clusterMap: Record<string, {
+      key: string;
+      prefix: string;
+      isTemp: boolean;
+      productName: string;
+      sampleSku: string;
+      items: PoItemInput[];
+    }> = {};
+
+    for (const item of poItems) {
+      const key = getClusterKey(item.sku, item.id);
+      if (!clusterMap[key]) {
+        const isTemp = key.startsWith("TEMP_");
+        clusterMap[key] = {
+          key,
+          prefix: isTemp ? "" : key,
+          isTemp,
+          productName: item.productName || "",
+          sampleSku: item.sku || "",
+          items: [],
+        };
+      }
+      if (!clusterMap[key].productName && item.productName) {
+        clusterMap[key].productName = item.productName;
+      }
+      if (!clusterMap[key].sampleSku && item.sku) {
+        clusterMap[key].sampleSku = item.sku;
+      }
+      clusterMap[key].items.push(item);
+    }
+
+    return Object.values(clusterMap).map((cl) => {
+      const customCosts = poClusterCosts[cl.key] || [];
+      const totalCustomCosts = customCosts.reduce((acc, c) => acc + (Number(c.amount) || 0), 0);
+      const totalQty = cl.items.reduce((acc, i) => acc + (Number(i.orderQuantity) || 0), 0);
+      
+      const totalDirectItemsCost = cl.items.reduce((acc, i) => {
+        const lineTotal = Number(i.lineTotalCost);
+        const qty = Number(i.orderQuantity) || 0;
+        if (lineTotal > 0) return acc + lineTotal;
+        return acc + (qty * (Number(i.unitCost) || 0));
+      }, 0);
+
+      const totalClusterCost = totalDirectItemsCost + totalCustomCosts;
+      const unitCostAvg = totalQty > 0 ? Math.round(totalClusterCost / totalQty) : 0;
+
+      const marginRate = (parseFloat(poClusterMargins[cl.key] || poTargetMargin || "30") || 30) / 100;
+
+      // Giá bán gợi ý Cửa hàng (POS) & Web (+ chi phí cố định phân bổ)
+      const posWebCostWithFixed = unitCostAvg + unitFixedCost;
+      const posDenom = 1 - marginRate;
+      const suggestedPosPrice = posDenom > 0.05
+        ? Math.ceil((posWebCostWithFixed / posDenom) / 1000) * 1000
+        : unitCostAvg * 1.5;
+
+      // Giá bán gợi ý Sàn TMĐT (Shopee: bù 23.5% phí sàn & thuế)
+      const shopeeDenom = 1 - (0.235 + marginRate);
+      const suggestedShopeePrice = shopeeDenom > 0.05
+        ? Math.ceil(((unitCostAvg + 5700) / shopeeDenom) / 1000) * 1000
+        : Math.round(suggestedPosPrice * 1.25);
+
+      return {
+        ...cl,
+        totalQty,
+        totalDirectItemsCost,
+        customCosts,
+        totalCustomCosts,
+        totalClusterCost,
+        unitCostAvg,
+        marginRate,
+        suggestedPosPrice,
+        suggestedShopeePrice,
+      };
+    });
+  }, [poItems, poClusterCosts, poClusterMargins, poTargetMargin, unitFixedCost, getClusterKey]);
+
+  // Tổng hợp toàn bộ đơn đặt hàng NSX
+  const poOverallSummary = useMemo(() => {
+    const totalQty = poClusters.reduce((acc, c) => acc + c.totalQty, 0);
+    const totalCost = poClusters.reduce((acc, c) => acc + c.totalClusterCost, 0);
+    const unitCostAvg = totalQty > 0 ? Math.round(totalCost / totalQty) : 0;
+    return {
+      totalQty,
+      totalCost,
+      unitCostAvg,
+      clusterCount: poClusters.length,
+    };
+  }, [poClusters]);
 
   // QC Inspection Item State
   type QcItemState = {
@@ -501,23 +778,23 @@ export function ProductsClient({
     );
   }, [factoryOrders, todayStr]);
 
-  // Handle Create New Factory Purchase Order (Multi-Item Order Support)
+  // Handle Create New Factory Purchase Order (Multi-Item Order Support & Cluster Pricing)
   const handleCreatePo = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!poMfrName.trim()) {
       return notify({ tone: "error", title: "Thiếu thông tin", body: "Vui lòng chọn Nhà sản xuất (NSX)." });
     }
 
-    const validItems = poItems.filter((i) => i.productName.trim() && i.orderQuantity > 0);
+    const validItems = poItems.filter((i) => (i.productName.trim() || i.sku.trim()) && i.orderQuantity > 0);
     if (validItems.length === 0) {
       return notify({ tone: "error", title: "Chưa có sản phẩm", body: "Vui lòng thêm ít nhất 1 sản phẩm/biến thể và nhập số lượng đặt." });
     }
 
-    const totalQty = validItems.reduce((acc, i) => acc + i.orderQuantity, 0);
+    const totalQty = poOverallSummary.totalQty;
     const mainItem = validItems[0];
     const summaryTitle = validItems.length > 1
-      ? `${mainItem.productName} (+${validItems.length - 1} biến thể khác)`
-      : `${mainItem.productName}${mainItem.colorName ? ` • ${mainItem.colorName}` : ""}${mainItem.sizeName ? ` (${mainItem.sizeName})` : ""}`;
+      ? `${mainItem.productName || mainItem.sku} (+${validItems.length - 1} biến thể khác)`
+      : `${mainItem.productName || mainItem.sku}${mainItem.colorName ? ` • ${mainItem.colorName}` : ""}${mainItem.sizeName ? ` (${mainItem.sizeName})` : ""}`;
 
     const orderNum = factoryOrders.length + 1;
     const letters = "YBCADAEFGHJKLMNPQRSTUVWXYZ";
@@ -525,6 +802,7 @@ export function ProductsClient({
     const num = String((orderNum % 99) || 1).padStart(2, "0");
     const batchCode = `${letter}${num}`;
     const code = `PO-${new Date().toISOString().slice(0, 10).replace(/-/g, "")}-${String(orderNum).padStart(3, "0")}`;
+
     try {
       const res = await fetch("/api/factory-orders", {
         method: "POST",
@@ -541,16 +819,51 @@ export function ProductsClient({
           expectedDate: poExpectedDate || new Date(Date.now() + 14 * 86400000).toISOString().slice(0, 10),
           qcNotes: poNotes,
           status: "IN_PRODUCTION",
-          items: validItems.map((item) => ({
-            productId: item.productId || undefined,
-            productName: item.productName,
-            sku: item.sku || "",
-            colorName: item.colorName || undefined,
-            sizeName: item.sizeName || undefined,
-            orderQuantity: item.orderQuantity,
-            qcPassedQuantity: 0,
-            qcFailedQuantity: 0,
-          })),
+          costType: "CUSTOM_HYBRID",
+          costBreakdown: {
+            clusters: poClusters.map((cl) => ({
+              key: cl.key,
+              prefix: cl.prefix,
+              productName: cl.productName,
+              customCosts: cl.customCosts,
+              totalCustomCosts: cl.totalCustomCosts,
+              totalClusterCost: cl.totalClusterCost,
+              unitCostAvg: cl.unitCostAvg,
+              targetMargin: cl.marginRate,
+              suggestedPosPrice: cl.suggestedPosPrice,
+              suggestedShopeePrice: cl.suggestedShopeePrice,
+            })),
+          },
+          targetMargin: (parseFloat(poTargetMargin) || 30) / 100,
+          unitCost: poOverallSummary.unitCostAvg,
+          totalCost: poOverallSummary.totalCost,
+          suggestedPrice: poClusters[0]?.suggestedPosPrice || 0,
+          items: validItems.map((item) => {
+            const cl = poClusters.find((c) => c.key === getClusterKey(item.sku, item.id));
+            const clusterSharePerUnit = cl && cl.totalQty > 0 ? Math.round(cl.totalCustomCosts / cl.totalQty) : 0;
+            const directUnit = Number(item.unitCost) || 0;
+            const finalUnitCost = directUnit > 0 ? (directUnit + clusterSharePerUnit) : (cl?.unitCostAvg || 0);
+
+            const clMargin = cl?.marginRate || 0.3;
+            const denom = 1 - clMargin;
+            const itemSuggPrice = denom > 0.05
+              ? Math.ceil(((finalUnitCost + unitFixedCost) / denom) / 1000) * 1000
+              : (cl?.suggestedPosPrice || finalUnitCost * 1.5);
+
+            return {
+              productId: item.productId || undefined,
+              productName: item.productName || item.sku,
+              sku: item.sku || "",
+              colorName: item.colorName || undefined,
+              sizeName: item.sizeName || undefined,
+              orderQuantity: item.orderQuantity,
+              qcPassedQuantity: 0,
+              qcFailedQuantity: 0,
+              unitCost: finalUnitCost,
+              totalCost: finalUnitCost * item.orderQuantity,
+              suggestedPrice: itemSuggPrice,
+            };
+          }),
         }),
       });
 
@@ -562,16 +875,21 @@ export function ProductsClient({
       const resData = await res.json();
       const createdPo = resData.order;
       await mutatePos();
+      await mutate();
 
       notify({
         tone: "success",
         title: "Tạo phiếu đặt NSX thành công",
-        body: `Phiếu ${code} (${validItems.length} mặt hàng - Tổng ${totalQty} cái) đã tạo cho ${poMfrName}`,
+        body: `Phiếu ${code} (${validItems.length} mặt hàng - Tổng ${totalQty} cái) đã tạo cho ${poMfrName}. Đã cập nhật giá gợi ý cho các sản phẩm.`,
       });
       setShowAddPoModal(false);
 
       // Reset Form
-      setPoItems([{ id: "item-init-1", productId: "", productName: "", sku: "", colorName: "", sizeName: "", orderQuantity: 100 }]);
+      setPoItems([{ id: "item-init-1", productId: "", productName: "", sku: "", colorName: "", sizeName: "", orderQuantity: 100, unitCost: 0, lineTotalCost: 0 }]);
+      setPoClusterCosts({});
+      setPoClusterMargins({});
+      setPoClusterBatchInputs({});
+      setPoTargetMargin("25");
 
       // Prompt to print Batch Labels immediately
       setSelectedPoForBatchLabel(createdPo);
@@ -585,7 +903,53 @@ export function ProductsClient({
     } catch (e: any) {
       notify({ tone: "error", title: "Lỗi", body: e.message });
     }
-    setPoItems([{ id: "item-init-1", productId: "", productName: "", sku: "", colorName: "", sizeName: "", orderQuantity: 100 }]);
+  };
+
+  // Quick Apply Suggested Selling Price
+  const handleQuickApplySuggestedPrice = async (group: any, price: number) => {
+    try {
+      const res = await fetch("/api/products/batch-update", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          categoryId: group.category.id,
+          subcategoryId: group.subcategory.id,
+          itemCode: group.itemCode,
+          colorCode: group.colorCode || undefined,
+          sellingPrice: price,
+        }),
+      });
+      if (!res.ok) throw new Error("Cập nhật giá thất bại");
+      notify({
+        tone: "success",
+        title: "Đã cập nhật giá bán",
+        body: `Đã áp dụng giá bán ${price.toLocaleString("vi-VN")} ₫ cho dòng sản phẩm "${group.name}"`,
+      });
+      mutate();
+    } catch (err: any) {
+      notify({ tone: "error", title: "Lỗi", body: err.message });
+    }
+  };
+
+  const handleQuickApplyVariantSuggestedPrice = async (variant: Product, price: number) => {
+    try {
+      const res = await fetch(`/api/products/${variant.id}`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          sellingPrice: price,
+        }),
+      });
+      if (!res.ok) throw new Error("Cập nhật giá thất bại");
+      notify({
+        tone: "success",
+        title: "Đã cập nhật giá bán",
+        body: `Đã áp dụng giá bán ${price.toLocaleString("vi-VN")} ₫ cho biến thể "${variant.sku}"`,
+      });
+      mutate();
+    } catch (err: any) {
+      notify({ tone: "error", title: "Lỗi", body: err.message });
+    }
   };
 
   // Open QC Inspection Modal (Supports Item/Variant-level QC)
@@ -816,6 +1180,7 @@ export function ProductsClient({
         colorName: "",
         sizeName: "",
         orderQuantity: 100,
+        unitCost: 0,
       }
     ]);
     setActiveSubTab("import");
@@ -845,10 +1210,14 @@ export function ProductsClient({
   // Filtered Inventory Products
   const filteredInventoryProducts = useMemo(() => {
     return products.filter((p) => {
+      const q = inventorySearch.trim().toLowerCase();
       const matchSearch =
-        p.name.toLowerCase().includes(inventorySearch.toLowerCase()) ||
-        p.sku.toLowerCase().includes(inventorySearch.toLowerCase()) ||
-        (p.barcode && p.barcode.includes(inventorySearch));
+        !q ||
+        p.name.toLowerCase().includes(q) ||
+        p.sku.toLowerCase().includes(q) ||
+        (p.barcode && p.barcode.toLowerCase().includes(q)) ||
+        (p.collectionName && p.collectionName.toLowerCase().includes(q)) ||
+        (p.collectionCode && p.collectionCode.toLowerCase().includes(q));
 
       const qty = p.quantity || 0;
       let matchStock = true;
@@ -865,6 +1234,9 @@ export function ProductsClient({
     name: string;
     category: Product["category"];
     subcategory: Product["subcategory"];
+    collectionId?: string | null;
+    collectionName?: string | null;
+    collectionCode?: string | null;
     itemCode: string;
     colorName?: string | null;
     colorCode?: string | null;
@@ -941,6 +1313,9 @@ export function ProductsClient({
           name: p.name,
           category: p.category,
           subcategory: p.subcategory,
+          collectionId: p.collectionId,
+          collectionName: p.collectionName,
+          collectionCode: p.collectionCode,
           itemCode: p.itemCode || "01",
           colorName: p.colorName || null,
           colorCode: p.colorCode || null,
@@ -1004,6 +1379,7 @@ export function ProductsClient({
   // Search & Filters for Products Tab
   const [search, setSearch] = useState("");
   const [selectedCatId, setSelectedCatId] = useState("ALL");
+  const [selectedCollectionId, setSelectedCollectionId] = useState("ALL");
 
   // Modals for Products Tab
   const [showAddModal, setShowAddModal] = useState(false);
@@ -1014,6 +1390,17 @@ export function ProductsClient({
   // Form State for Add Product
   const [name, setName] = useState("");
   const [brandName, setBrandName] = useState("");
+  const [collectionId, setCollectionId] = useState("");
+  const [collectionName, setCollectionName] = useState("");
+  const [collectionCode, setCollectionCode] = useState("");
+  const [collectionMode, setCollectionMode] = useState<"SELECT" | "ADD" | "EDIT">("SELECT");
+  const [openCollectionDropdown, setOpenCollectionDropdown] = useState(false);
+  const [customCollectionCode, setCustomCollectionCode] = useState("");
+  const [editingCollectionItem, setEditingCollectionItem] = useState<ProductCollection | null>(null);
+  const [editCollectionName, setEditCollectionName] = useState("");
+  const [editCollectionCode, setEditCollectionCode] = useState("");
+  const [isCollectionSubmitting, setIsCollectionSubmitting] = useState(false);
+
   const [categoryName, setCategoryName] = useState("");
   const [subcategoryName, setSubcategoryName] = useState("");
   const [manufacturerId, setManufacturerId] = useState("");
@@ -1022,9 +1409,24 @@ export function ProductsClient({
   const [unit, setUnit] = useState("Cái");
   const [costPrice, setCostPrice] = useState("");
   const [sellingPrice, setSellingPrice] = useState("");
+  const [addPricingMode, setAddPricingMode] = useState<"MANUAL" | "AUTO_FROM_PO">("MANUAL");
   const [imageUrl, setImageUrl] = useState("");
   const [description, setDescription] = useState("");
   const [isSubmitting, setIsSubmitting] = useState(false);
+
+  // Pricing Form State for Add Product
+  const [addCostType, setAddCostType] = useState<CostType>("PURCHASED");
+  const [addCostBreakdown, setAddCostBreakdown] = useState<CostBreakdown | undefined>(undefined);
+  const [addTargetMargin, setAddTargetMargin] = useState<number>(0.25);
+  const [addPricingStrategy, setAddPricingStrategy] = useState<PricingStrategy>("MARGIN");
+  const [addChannelPrices, setAddChannelPrices] = useState<Record<string, number> | undefined>(undefined);
+
+  // Pricing Form State for Edit Group / Variant
+  const [editCostType, setEditCostType] = useState<CostType>("PURCHASED");
+  const [editCostBreakdown, setEditCostBreakdown] = useState<CostBreakdown | undefined>(undefined);
+  const [editTargetMargin, setEditTargetMargin] = useState<number>(0.25);
+  const [editPricingStrategy, setEditPricingStrategy] = useState<PricingStrategy>("MARGIN");
+  const [editChannelPrices, setEditChannelPrices] = useState<Record<string, number> | undefined>(undefined);
 
   // Custom Dropdown Open States
   const [openBrandDropdown, setOpenBrandDropdown] = useState(false);
@@ -1051,8 +1453,20 @@ export function ProductsClient({
 
     setIsSubmitting(true);
     try {
-      const finalColorName = selectedColors.length > 0 ? selectedColors.join(", ") : colorName;
-      const finalSizeName = selectedSizes.length > 0 ? selectedSizes.join(", ") : sizeName;
+      const activeGroups = classificationGroups
+        .filter((g) => g.name.trim() && g.options.length > 0)
+        .slice(0, 3);
+
+      const finalColorName = activeGroups[0]?.options.join(", ") || (selectedColors.length > 0 ? selectedColors.join(", ") : colorName);
+      const finalSizeName = activeGroups[1]?.options.join(", ") || (selectedSizes.length > 0 ? selectedSizes.join(", ") : sizeName);
+
+      const payloadClassificationGroups = classificationGroups
+        .filter((g) => g.name.trim())
+        .map((g) => ({
+          id: g.id,
+          name: g.name.trim(),
+          options: g.options,
+        }));
 
       const res = await fetch("/api/products", {
         method: "POST",
@@ -1060,6 +1474,9 @@ export function ProductsClient({
         body: JSON.stringify({
           name,
           brandName,
+          collectionId: collectionId || null,
+          collectionName: collectionName || null,
+          collectionCode: collectionCode || null,
           categoryName,
           categoryCodeLetter: previewData.catLet,
           subcategoryName,
@@ -1067,9 +1484,15 @@ export function ProductsClient({
           manufacturerId: manufacturerId || null,
           colorName: finalColorName,
           sizeName: finalSizeName,
+          classificationGroups: payloadClassificationGroups,
           unit,
           costPrice: parseFloat(costPrice) || 0,
           sellingPrice: parseFloat(sellingPrice) || 0,
+          costType: addCostType,
+          costBreakdown: addCostBreakdown,
+          targetMargin: addTargetMargin,
+          pricingStrategy: addPricingStrategy,
+          channelPrices: addChannelPrices,
           imageUrl,
           description,
         }),
@@ -1134,18 +1557,128 @@ export function ProductsClient({
     }
   };
 
+  // Helper to re-roll random collection code
+  const handleRerollCollectionCode = (preferredLetter?: string) => {
+    const existingCodes = collections.map((c) => c.code);
+    const newCode = generateCollectionCode(existingCodes, preferredLetter);
+    setCustomCollectionCode(newCode);
+    setCollectionCode(newCode);
+  };
+
+  // Create new collection
+  const handleCreateCollection = async () => {
+    const trimmed = collectionName.trim();
+    if (!trimmed) {
+      notify({ tone: "error", title: "Thiếu dữ liệu", body: "Vui lòng nhập tên bộ sưu tập / mùa vụ" });
+      return;
+    }
+    setIsCollectionSubmitting(true);
+    try {
+      const res = await fetch("/api/product-collections", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          name: trimmed,
+          code: customCollectionCode || undefined,
+        }),
+      });
+      const resJson = await res.json();
+      if (!res.ok) throw new Error(resJson.error || "Tạo bộ sưu tập thất bại");
+
+      notify({
+        tone: "success",
+        title: "Tạo BST thành công",
+        body: `Đã tạo "${resJson.collection.name}" (${resJson.collection.code})`,
+      });
+      setCollectionId(resJson.collection.id);
+      setCollectionName(resJson.collection.name);
+      setCollectionCode(resJson.collection.code);
+      setCollectionMode("SELECT");
+      mutate();
+    } catch (err: any) {
+      notify({ tone: "error", title: "Lỗi", body: err.message });
+    } finally {
+      setIsCollectionSubmitting(false);
+    }
+  };
+
+  // Update existing collection
+  const handleUpdateCollection = async () => {
+    if (!editingCollectionItem) return;
+    const trimmed = editCollectionName.trim();
+    if (!trimmed) {
+      notify({ tone: "error", title: "Thiếu dữ liệu", body: "Vui lòng nhập tên bộ sưu tập" });
+      return;
+    }
+    setIsCollectionSubmitting(true);
+    try {
+      const res = await fetch(`/api/product-collections/${editingCollectionItem.id}`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          name: trimmed,
+          code: editCollectionCode.trim() || undefined,
+        }),
+      });
+      const resJson = await res.json();
+      if (!res.ok) throw new Error(resJson.error || "Cập nhật bộ sưu tập thất bại");
+
+      notify({
+        tone: "success",
+        title: "Cập nhật thành công",
+        body: `Đã cập nhật "${resJson.collection.name}" (${resJson.collection.code})`,
+      });
+      if (collectionId === editingCollectionItem.id) {
+        setCollectionName(resJson.collection.name);
+        setCollectionCode(resJson.collection.code);
+      }
+      setEditingCollectionItem(null);
+      setCollectionMode("SELECT");
+      mutate();
+    } catch (err: any) {
+      notify({ tone: "error", title: "Lỗi", body: err.message });
+    } finally {
+      setIsCollectionSubmitting(false);
+    }
+  };
+
+  // Delete collection
+  const handleDeleteCollection = async (col: ProductCollection) => {
+    const ok = await confirm({
+      title: `Xác nhận xóa bộ sưu tập?`,
+      description: `Bạn có chắc muốn xóa bộ sưu tập "${col.name}" (${col.code})? Các sản phẩm thuộc BST này sẽ được gỡ liên kết nhưng không bị xóa.`,
+      confirmLabel: "Xóa BST",
+      cancelLabel: "Hủy",
+      tone: "destructive",
+    });
+    if (!ok) return;
+
+    try {
+      const res = await fetch(`/api/product-collections/${col.id}`, {
+        method: "DELETE",
+      });
+      const resJson = await res.json();
+      if (!res.ok) throw new Error(resJson.error || "Xóa bộ sưu tập thất bại");
+
+      notify({ tone: "success", title: "Đã xóa", body: `Đã xóa bộ sưu tập "${col.name}"` });
+      if (collectionId === col.id) {
+        setCollectionId("");
+        setCollectionName("");
+        setCollectionCode("");
+      }
+      mutate();
+    } catch (err: any) {
+      notify({ tone: "error", title: "Lỗi", body: err.message });
+    }
+  };
+
   // Dynamic Categories, Materials & Brands lists loaded clean without hardcoded demo presets
   const [categoriesList, setCategoriesList] = useState<{ name: string; letter: string }[]>([]);
   const [materialsList, setMaterialsList] = useState<{ name: string; letter: string }[]>([]);
   const [brandsList, setBrandsList] = useState<string[]>([]);
 
-  const [colorChipsList, setColorChipsList] = useState<string[]>([
-    "Đen", "Trắng", "Xanh Denim", "Đỏ", "Vàng", "Xanh Lá", "Nâu", "Tím", "Xám", "Kem/Beige"
-  ]);
-
-  const [sizeChipsList, setSizeChipsList] = useState<string[]>([
-    "S", "M", "L", "XL", "2XL", "3XL", "FreeSize"
-  ]);
+  const [colorChipsList, setColorChipsList] = useState<string[]>([]);
+  const [sizeChipsList, setSizeChipsList] = useState<string[]>([]);
 
   // Sync Categories and Materials from Database when loaded
   useEffect(() => {
@@ -1202,11 +1735,122 @@ export function ProductsClient({
   const [editMatLetter, setEditMatLetter] = useState("");
   const [modalBrandEditName, setModalBrandEditName] = useState("");
 
-  // States for Color & Size Badge Chips (Starts Clean)
+  // States for Color & Size Badge Chips (Retained for backward-compat)
   const [selectedColors, setSelectedColors] = useState<string[]>([]);
   const [selectedSizes, setSelectedSizes] = useState<string[]>([]);
   const [customColorInput, setCustomColorInput] = useState("");
   const [customSizeInput, setCustomSizeInput] = useState("");
+
+  // Dynamic Classification Groups (Max 3 groups, unlimited options per group)
+  // Starts completely empty without sample presets
+  const [classificationGroups, setClassificationGroups] = useState<Array<{
+    id: string;
+    name: string;
+    options: string[];
+    suggestedChips: string[];
+    inputVal: string;
+  }>>([]);
+
+  const handleAddClassificationGroup = () => {
+    if (classificationGroups.length >= 3) {
+      notify({ tone: "warning", title: "Đã đạt giới hạn", body: "Tối đa chỉ có thể thêm 3 nhóm phân loại" });
+      return;
+    }
+    const newGroup = {
+      id: `group-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`,
+      name: "",
+      options: [],
+      suggestedChips: [],
+      inputVal: "",
+    };
+    setClassificationGroups((prev) => [...prev, newGroup]);
+  };
+
+  const handleRemoveClassificationGroup = async (groupId: string) => {
+    const target = classificationGroups.find((g) => g.id === groupId);
+    const ok = await confirm({
+      title: "Xác nhận xóa nhóm phân loại",
+      description: `Bạn có chắc muốn xóa nhóm phân loại "${target?.name || "này"}"?`,
+      confirmLabel: "Xóa nhóm",
+      cancelLabel: "Hủy",
+      tone: "destructive",
+    });
+    if (ok) {
+      setClassificationGroups((prev) => prev.filter((g) => g.id !== groupId));
+    }
+  };
+
+  const handleUpdateGroupName = (groupId: string, newName: string) => {
+    setClassificationGroups((prev) =>
+      prev.map((g) => (g.id === groupId ? { ...g, name: newName } : g))
+    );
+  };
+
+  const handleUpdateGroupInputVal = (groupId: string, val: string) => {
+    setClassificationGroups((prev) =>
+      prev.map((g) => (g.id === groupId ? { ...g, inputVal: val } : g))
+    );
+  };
+
+  const handleAddChipToGroup = (groupId: string) => {
+    setClassificationGroups((prev) =>
+      prev.map((g) => {
+        if (g.id !== groupId) return g;
+        const val = g.inputVal.trim();
+        if (!val) return g;
+        const nextOpts = g.options.includes(val) ? g.options : [...g.options, val];
+        return {
+          ...g,
+          options: nextOpts,
+          suggestedChips: nextOpts,
+          inputVal: "",
+        };
+      })
+    );
+  };
+
+  const handleToggleOption = (groupId: string, chipVal: string) => {
+    setClassificationGroups((prev) =>
+      prev.map((g) => {
+        if (g.id !== groupId) return g;
+        const isSelected = g.options.includes(chipVal);
+        const nextOptions = isSelected
+          ? g.options.filter((o) => o !== chipVal)
+          : [...g.options, chipVal];
+        return { ...g, options: nextOptions };
+      })
+    );
+  };
+
+  const handleEditChip = (groupId: string, oldVal: string) => {
+    const newVal = prompt("Chỉnh sửa tên phân loại:", oldVal);
+    if (newVal && newVal.trim() && newVal.trim() !== oldVal) {
+      const trimmed = newVal.trim();
+      setClassificationGroups((prev) =>
+        prev.map((g) => {
+          if (g.id !== groupId) return g;
+          return {
+            ...g,
+            suggestedChips: g.suggestedChips.map((c) => (c === oldVal ? trimmed : c)),
+            options: g.options.map((o) => (o === oldVal ? trimmed : o)),
+          };
+        })
+      );
+    }
+  };
+
+  const handleDeleteChip = (groupId: string, valToDelete: string) => {
+    setClassificationGroups((prev) =>
+      prev.map((g) => {
+        if (g.id !== groupId) return g;
+        return {
+          ...g,
+          suggestedChips: g.suggestedChips.filter((c) => c !== valToDelete),
+          options: g.options.filter((o) => o !== valToDelete),
+        };
+      })
+    );
+  };
 
   const addCustomColor = () => {
     if (!customColorInput.trim()) return;
@@ -1297,6 +1941,15 @@ export function ProductsClient({
   const resetProductForm = () => {
     setName("");
     setBrandName("");
+    setCollectionId("");
+    setCollectionName("");
+    setCollectionCode("");
+    setCollectionMode("SELECT");
+    setOpenCollectionDropdown(false);
+    setCustomCollectionCode("");
+    setEditingCollectionItem(null);
+    setEditCollectionName("");
+    setEditCollectionCode("");
     setCategoryName("");
     setSubcategoryName("");
     setCustomCatLetter(getRandomCapitalLetter());
@@ -1306,9 +1959,16 @@ export function ProductsClient({
     setSelectedSizes([]);
     setColorName("");
     setSizeName("");
+    setClassificationGroups([]);
     setUnit("Cái");
     setCostPrice("");
     setSellingPrice("");
+    setAddPricingMode("MANUAL");
+    setAddCostType("PURCHASED");
+    setAddCostBreakdown(undefined);
+    setAddTargetMargin(0.25);
+    setAddPricingStrategy("MARGIN");
+    setAddChannelPrices(undefined);
     setImageUrl("");
     setDescription("");
     setCatMode("SELECT");
@@ -1316,7 +1976,7 @@ export function ProductsClient({
     setBrandMode("SELECT");
   };
 
-  // Live SKU & Barcode preview calculation (Guaranteed Unique)
+  // Live SKU & Barcode preview calculation (Guaranteed Unique & Supports 0 to 3 classification tiers with 4 to 10 characters SKU)
   const previewData = useMemo(() => {
     const catObj = categoriesList.find((c) => c.name === categoryName);
     const catLet = catMode === "ADD" 
@@ -1335,25 +1995,103 @@ export function ProductsClient({
     const existingSkus = products.map((p) => p.sku).filter(Boolean);
     const itemCode = getUniqueItemCode(existingSkus, catLet, subcatLet);
 
-    const colors = selectedColors.length > 0 ? selectedColors : colorName.split(",").map((c) => c.trim()).filter(Boolean);
-    const sizes = selectedSizes.length > 0 ? selectedSizes : sizeName.split(",").map((s) => s.trim()).filter(Boolean);
-    const variantCount = Math.max(1, (colors.length || 1) * (sizes.length || 1));
-
-    const firstColor = colors[0] || "";
-    const firstSize = sizes[0] || "";
-
-    const colCode = getColorCode(firstColor);
-    const szCode = getSizeCode(firstSize);
-    const skuPreview = categoryName && subcategoryName
-      ? generateSku(catLet, subcatLet, itemCode, colCode, szCode)
-      : `${catLet}${subcatLet}${itemCode}xxxx`;
-
     const mfr = manufacturers.find((m) => m.id === manufacturerId);
     const mCode = mfr ? mfr.code : "000";
-    const barcodePreview = generateEan8Barcode(mCode, "0001");
 
-    return { skuPreview, barcodePreview, variantCount, colorCount: colors.length, sizeCount: sizes.length, catLet, subcatLet, itemCode };
-  }, [categoryName, subcategoryName, customCatLetter, customMatLetter, editCatLetter, editMatLetter, catMode, matMode, selectedColors, selectedSizes, colorName, sizeName, manufacturerId, manufacturers, categoriesList, materialsList, products]);
+    const activeGroups = classificationGroups
+      .filter((g) => g.name.trim() && g.options.length > 0)
+      .slice(0, 3);
+
+    type PreviewVariantItem = {
+      combinationName: string;
+      sku: string;
+      barcode: string;
+      tierCodes: string[];
+    };
+
+    const previewVariants: PreviewVariantItem[] = [];
+
+    if (activeGroups.length === 0) {
+      const sku = generateDynamicSku(catLet, subcatLet, itemCode, []);
+      const barcode = generateEan8Barcode(mCode, "0001");
+      previewVariants.push({
+        combinationName: name.trim() || "Sản phẩm đơn (Không biến thể)",
+        sku,
+        barcode,
+        tierCodes: [],
+      });
+    } else if (activeGroups.length === 1) {
+      const g1 = activeGroups[0];
+      g1.options.forEach((opt1, idx1) => {
+        const c1 = getClassificationOptionCode(g1.name, opt1, idx1);
+        const sku = generateDynamicSku(catLet, subcatLet, itemCode, [c1]);
+        const barcode = generateEan8Barcode(mCode, String(idx1 + 1).padStart(4, "0"));
+        previewVariants.push({
+          combinationName: opt1,
+          sku,
+          barcode,
+          tierCodes: [c1],
+        });
+      });
+    } else if (activeGroups.length === 2) {
+      const [g1, g2] = activeGroups;
+      let counter = 0;
+      g1.options.forEach((opt1, idx1) => {
+        const c1 = getClassificationOptionCode(g1.name, opt1, idx1);
+        g2.options.forEach((opt2, idx2) => {
+          counter++;
+          const c2 = getClassificationOptionCode(g2.name, opt2, idx2);
+          const sku = generateDynamicSku(catLet, subcatLet, itemCode, [c1, c2]);
+          const barcode = generateEan8Barcode(mCode, String(counter).padStart(4, "0"));
+          previewVariants.push({
+            combinationName: `${opt1} • ${opt2}`,
+            sku,
+            barcode,
+            tierCodes: [c1, c2],
+          });
+        });
+      });
+    } else if (activeGroups.length === 3) {
+      const [g1, g2, g3] = activeGroups;
+      let counter = 0;
+      g1.options.forEach((opt1, idx1) => {
+        const c1 = getClassificationOptionCode(g1.name, opt1, idx1);
+        g2.options.forEach((opt2, idx2) => {
+          const c2 = getClassificationOptionCode(g2.name, opt2, idx2);
+          g3.options.forEach((opt3, idx3) => {
+            counter++;
+            const c3 = getClassificationOptionCode(g3.name, opt3, idx3);
+            const sku = generateDynamicSku(catLet, subcatLet, itemCode, [c1, c2, c3]);
+            const barcode = generateEan8Barcode(mCode, String(counter).padStart(4, "0"));
+            previewVariants.push({
+              combinationName: `${opt1} • ${opt2} • ${opt3}`,
+              sku,
+              barcode,
+              tierCodes: [c1, c2, c3],
+            });
+          });
+        });
+      });
+    }
+
+    const firstVariant = previewVariants[0];
+    const skuPreview = firstVariant ? firstVariant.sku : `${catLet}${subcatLet}${itemCode}`;
+    const barcodePreview = firstVariant ? firstVariant.barcode : generateEan8Barcode(mCode, "0001");
+    const skuLength = skuPreview.length;
+    const variantCount = previewVariants.length;
+
+    return {
+      skuPreview,
+      barcodePreview,
+      skuLength,
+      variantCount,
+      catLet,
+      subcatLet,
+      itemCode,
+      previewVariants,
+      activeGroupCount: activeGroups.length,
+    };
+  }, [categoryName, subcategoryName, customCatLetter, customMatLetter, editCatLetter, editMatLetter, catMode, matMode, classificationGroups, manufacturerId, manufacturers, categoriesList, materialsList, products, name]);
 
   // Grouped Products calculation for Tab Sản phẩm (Tách cụm theo Màu, trùng 6 ký tự đầu SKU)
   type GroupItemType = {
@@ -1362,6 +2100,9 @@ export function ProductsClient({
     category: Product["category"];
     subcategory: Product["subcategory"];
     manufacturer?: Product["manufacturer"];
+    collectionId?: string | null;
+    collectionName?: string | null;
+    collectionCode?: string | null;
     itemCode: string;
     colorName?: string | null;
     colorCode?: string | null;
@@ -1378,6 +2119,7 @@ export function ProductsClient({
   const [editingVariant, setEditingVariant] = useState<Product | null>(null);
   const [editName, setEditName] = useState("");
   const [editBrandName, setEditBrandName] = useState("");
+  const [editCollectionId, setEditCollectionId] = useState("");
   const [editColorsInput, setEditColorsInput] = useState("");
   const [editSizesInput, setEditSizesInput] = useState("");
   const [editManufacturerId, setEditManufacturerId] = useState("");
@@ -1394,6 +2136,7 @@ export function ProductsClient({
     setEditingGroup(g);
     setEditName(g.name);
     setEditBrandName(g.variants[0]?.brandName || "");
+    setEditCollectionId(g.collectionId || g.variants[0]?.collectionId || "");
     const colorsList = g.colorName ? [g.colorName] : Array.from(new Set(g.variants.map((v) => v.colorName).filter(Boolean)));
     const sizesList = Array.from(new Set(g.variants.map((v) => v.sizeName).filter(Boolean)));
     setEditColorsInput(colorsList.join(", "));
@@ -1402,6 +2145,11 @@ export function ProductsClient({
     setEditUnit(g.variants[0]?.unit || "Cái");
     setEditCostPrice(String(g.variants[0]?.costPrice || 0));
     setEditSellingPrice(String(g.variants[0]?.sellingPrice || 0));
+    setEditCostType((g.variants[0] as any)?.costType || "PURCHASED");
+    setEditCostBreakdown((g.variants[0] as any)?.costBreakdown || undefined);
+    setEditTargetMargin((g.variants[0] as any)?.targetMargin ?? 0.25);
+    setEditPricingStrategy((g.variants[0] as any)?.pricingStrategy || "MARGIN");
+    setEditChannelPrices((g.variants[0] as any)?.channelPrices || undefined);
     setEditImageUrl(g.imageUrl || "");
     setEditDescription(g.variants[0]?.description || "");
   };
@@ -1410,11 +2158,17 @@ export function ProductsClient({
     setEditingVariant(v);
     setEditName(v.name);
     setEditBrandName(v.brandName || "");
+    setEditCollectionId(v.collectionId || "");
     setEditColorName(v.colorName || "");
     setEditSizeName(v.sizeName || "");
     setEditUnit(v.unit || "Cái");
     setEditCostPrice(String(v.costPrice));
     setEditSellingPrice(String(v.sellingPrice));
+    setEditCostType(v.costType || "PURCHASED");
+    setEditCostBreakdown(v.costBreakdown || undefined);
+    setEditTargetMargin(v.targetMargin ?? 0.25);
+    setEditPricingStrategy(v.pricingStrategy || "MARGIN");
+    setEditChannelPrices(v.channelPrices || undefined);
     setEditImageUrl(v.imageUrl || "");
     setEditDescription(v.description || "");
   };
@@ -1435,9 +2189,15 @@ export function ProductsClient({
           colorCode: editingGroup.colorCode || undefined,
           name: editName,
           brandName: editBrandName,
+          collectionId: editCollectionId || null,
           unit: editUnit,
           costPrice: parseFloat(editCostPrice) || 0,
           sellingPrice: parseFloat(editSellingPrice) || 0,
+          costType: editCostType,
+          costBreakdown: editCostBreakdown,
+          targetMargin: editTargetMargin,
+          pricingStrategy: editPricingStrategy,
+          channelPrices: editChannelPrices,
           imageUrl: editImageUrl,
           description: editDescription,
           colorsInput: editColorsInput,
@@ -1470,11 +2230,17 @@ export function ProductsClient({
         body: JSON.stringify({
           name: editName,
           brandName: editBrandName,
+          collectionId: editCollectionId || null,
           colorName: editColorName,
           sizeName: editSizeName,
           unit: editUnit,
           costPrice: parseFloat(editCostPrice) || 0,
           sellingPrice: parseFloat(editSellingPrice) || 0,
+          costType: editCostType,
+          costBreakdown: editCostBreakdown,
+          targetMargin: editTargetMargin,
+          pricingStrategy: editPricingStrategy,
+          channelPrices: editChannelPrices,
           imageUrl: editImageUrl,
           description: editDescription,
         }),
@@ -1501,16 +2267,19 @@ export function ProductsClient({
   const filteredProducts = useMemo(() => {
     return products.filter((p) => {
       if (selectedCatId !== "ALL" && p.category.id !== selectedCatId) return false;
+      if (selectedCollectionId !== "ALL" && p.collectionId !== selectedCollectionId) return false;
       if (search.trim()) {
         const q = search.trim().toLowerCase();
         const matchName = p.name.toLowerCase().includes(q);
         const matchSku = p.sku.toLowerCase().includes(q);
         const matchBarcode = p.barcode.toLowerCase().includes(q);
-        if (!matchName && !matchSku && !matchBarcode) return false;
+        const matchColName = p.collectionName ? p.collectionName.toLowerCase().includes(q) : false;
+        const matchColCode = p.collectionCode ? p.collectionCode.toLowerCase().includes(q) : false;
+        if (!matchName && !matchSku && !matchBarcode && !matchColName && !matchColCode) return false;
       }
       return true;
     });
-  }, [products, selectedCatId, search]);
+  }, [products, selectedCatId, selectedCollectionId, search]);
 
   const [groupImages, setGroupImages] = useState<Record<string, string>>({});
 
@@ -1533,6 +2302,9 @@ export function ProductsClient({
           category: p.category,
           subcategory: p.subcategory,
           manufacturer: p.manufacturer,
+          collectionId: p.collectionId,
+          collectionName: p.collectionName,
+          collectionCode: p.collectionCode,
           itemCode: p.itemCode || "01",
           colorName: p.colorName || null,
           colorCode: p.colorCode || null,
@@ -1693,16 +2465,16 @@ export function ProductsClient({
 
           {/* Table List of Factory Orders */}
           <Card className="border-none shadow-sm overflow-hidden bg-white/80 dark:bg-[#18181B] dark:border-neutral-800 backdrop-blur-sm">
-            <CardHeader className="bg-slate-50/50 dark:bg-[#202024] border-b dark:border-neutral-800 pb-4">
-              <CardTitle className="text-base font-bold text-slate-900 dark:text-white flex items-center justify-between">
+            <CardHeader className="bg-neutral-50/70 dark:bg-[#202024] border-b dark:border-neutral-800 pb-4">
+              <CardTitle className="text-base font-bold text-neutral-900 dark:text-white flex items-center justify-between">
                 <span>Danh sách Đơn đặt NSX & Lô hàng sản xuất ({filteredFactoryOrders.length})</span>
               </CardTitle>
             </CardHeader>
             <CardContent className="p-0">
-              <div className="overflow-x-auto">
+              <div className="overflow-x-auto hover-scrollbars">
                 <table className="w-full text-sm text-left">
                   <thead>
-                    <tr className="border-b dark:border-neutral-800 bg-slate-50/50 dark:bg-[#222226] text-slate-500 dark:text-neutral-200 font-bold text-xs uppercase tracking-wider">
+                    <tr className="border-b dark:border-neutral-800 bg-neutral-100/90 dark:bg-[#202025] text-neutral-600 dark:text-neutral-300 font-bold text-xs uppercase tracking-wider">
                       <th className="px-6 py-3.5">Mã Lô Hàng / PO</th>
                       <th className="px-6 py-3.5">Nhà sản xuất (NSX)</th>
                       <th className="px-6 py-3.5">Sản phẩm / SKU</th>
@@ -1729,7 +2501,7 @@ export function ProductsClient({
                           <tr
                             key={o.id}
                             onClick={() => openBatchDetailModal(o)}
-                            className={`hover:bg-indigo-50/50 dark:hover:bg-white/5 transition-colors cursor-pointer select-none group ${isPoOverdue ? "bg-rose-50/30 dark:bg-rose-950/20" : ""}`}
+                            className={`hover:bg-neutral-100/70 dark:hover:bg-white/5 transition-colors cursor-pointer select-none group ${isPoOverdue ? "bg-rose-50/30 dark:bg-rose-950/20" : ""}`}
                             title="Click để xem chi tiết lô hàng"
                           >
                             <td className="px-6 py-4">
@@ -1862,12 +2634,25 @@ export function ProductsClient({
                 <Input
                   value={search}
                   onChange={(e) => setSearch(e.target.value)}
-                  placeholder="Tìm theo tên sản phẩm, mã SKU..."
+                  placeholder="Tìm theo tên sản phẩm, mã SKU, BST (gõ / hoặc /A01)..."
                   className="pl-9 bg-slate-50/50 dark:bg-[#202024] border-slate-200 dark:border-neutral-700/80 dark:text-white dark:placeholder-neutral-400"
                 />
               </div>
 
               <div className="flex items-center gap-3 w-full md:w-auto">
+                <Select
+                  value={selectedCollectionId}
+                  onChange={(e) => setSelectedCollectionId(e.target.value)}
+                  className="min-w-[170px]"
+                >
+                  <option value="ALL">-- Tất cả bộ sưu tập --</option>
+                  {collections.map((col) => (
+                    <option key={col.id} value={col.id}>
+                      [{col.code}] {col.name}
+                    </option>
+                  ))}
+                </Select>
+
                 <Select
                   value={selectedCatId}
                   onChange={(e) => setSelectedCatId(e.target.value)}
@@ -1898,16 +2683,16 @@ export function ProductsClient({
 
           {/* Table List of Products grouped */}
           <Card className="border-none shadow-sm overflow-hidden bg-white/80 dark:bg-[#18181B] dark:border-neutral-800 backdrop-blur-sm">
-            <CardHeader className="bg-slate-50/50 dark:bg-[#202024] border-b dark:border-neutral-800 pb-4">
-              <CardTitle className="text-base font-bold text-slate-900 dark:text-white flex items-center justify-between">
+            <CardHeader className="bg-neutral-50/70 dark:bg-[#202024] border-b dark:border-neutral-800 pb-4">
+              <CardTitle className="text-base font-bold text-neutral-900 dark:text-white flex items-center justify-between">
                 <span>Danh sách Dòng sản phẩm & Biến thể SKU ({groupedProducts.length} dòng sản phẩm)</span>
               </CardTitle>
             </CardHeader>
             <CardContent className="p-0">
-              <div className="overflow-x-auto">
+              <div className="overflow-x-auto hover-scrollbars">
                 <table className="w-full text-sm text-left">
                   <thead>
-                    <tr className="border-b dark:border-neutral-800 bg-slate-50/50 dark:bg-[#222226] text-slate-500 dark:text-neutral-200 font-bold text-xs uppercase tracking-wider">
+                    <tr className="border-b dark:border-neutral-800 bg-neutral-100/90 dark:bg-[#202025] text-neutral-600 dark:text-neutral-300 font-bold text-xs uppercase tracking-wider">
                       <th className="px-6 py-3.5">Dòng Sản Phẩm</th>
                       <th className="px-6 py-3.5">Mã Gốc</th>
                       <th className="px-6 py-3.5">Biến thể</th>
@@ -1933,7 +2718,7 @@ export function ProductsClient({
                           <Fragment key={g.key}>
                             <tr
                               onClick={() => toggleGroup(g.key)}
-                              className="hover:bg-indigo-50/40 dark:hover:bg-white/5 transition-colors cursor-pointer select-none group"
+                              className="hover:bg-neutral-100/70 dark:hover:bg-white/5 transition-colors cursor-pointer select-none group"
                             >
                               <td className="px-6 py-4 font-medium text-slate-900 dark:text-white">
                                 <div className="flex items-center gap-3">
@@ -1996,6 +2781,13 @@ export function ProductsClient({
                                           Màu: {g.colorName} {g.colorCode ? `(${g.colorCode})` : ""}
                                         </span>
                                       )}
+                                      {g.collectionName && (
+                                        <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-indigo-50 dark:bg-indigo-950/60 border border-indigo-200 dark:border-indigo-800/60 text-indigo-700 dark:text-indigo-300 text-xs font-semibold">
+                                          <Tag className="h-3 w-3 text-indigo-500 shrink-0" />
+                                          <span className="font-mono font-bold text-indigo-600 dark:text-indigo-400">{g.collectionCode}</span>
+                                          <span>{g.collectionName}</span>
+                                        </span>
+                                      )}
                                     </div>
                                     <div className="text-xs text-slate-500 dark:text-neutral-400 font-normal flex items-center gap-1.5 mt-0.5 pl-6">
                                       {g.sizes.length > 0 && <span>{g.sizes.length} size ({g.sizes.join(", ")})</span>}
@@ -2026,13 +2818,39 @@ export function ProductsClient({
                               </td>
 
                               <td className="px-6 py-4 text-right font-mono text-slate-600 dark:text-neutral-300">
-                                {g.variants[0]?.costPrice.toLocaleString("vi-VN")} đ
+                                {g.variants[0]?.costPrice ? `${g.variants[0].costPrice.toLocaleString("vi-VN")} đ` : "—"}
                               </td>
 
-                              <td className="px-6 py-4 text-right font-mono font-bold text-emerald-600 dark:text-emerald-400">
-                                {g.minPrice === g.maxPrice
-                                  ? `${g.minPrice.toLocaleString("vi-VN")} đ`
-                                  : `${g.minPrice.toLocaleString("vi-VN")} - ${g.maxPrice.toLocaleString("vi-VN")} đ`}
+                              <td className="px-6 py-4 text-right">
+                                <div className="font-mono font-bold text-emerald-600 dark:text-emerald-400">
+                                  {g.minPrice === 0 && g.maxPrice === 0 ? (
+                                    <span className="text-amber-600 dark:text-amber-400 font-sans text-xs px-2 py-0.5 rounded-full bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800/60 font-semibold">
+                                      Chờ đơn NSX định giá
+                                    </span>
+                                  ) : g.minPrice === g.maxPrice
+                                    ? `${g.minPrice.toLocaleString("vi-VN")} đ`
+                                    : `${g.minPrice.toLocaleString("vi-VN")} - ${g.maxPrice.toLocaleString("vi-VN")} đ`}
+                                </div>
+                                {g.variants[0]?.suggestedPrice && g.variants[0].suggestedPrice > 0 && g.variants[0].suggestedPrice !== g.variants[0].sellingPrice && (
+                                  <div className="flex items-center justify-end gap-1 mt-1">
+                                    <span className="text-[11px] font-semibold text-indigo-600 dark:text-indigo-400 bg-indigo-50 dark:bg-indigo-950/50 px-1.5 py-0.5 rounded border border-indigo-200/60 dark:border-indigo-800/60">
+                                      💡 Gợi ý: {g.variants[0].suggestedPrice.toLocaleString("vi-VN")} đ
+                                    </span>
+                                    {canEdit && (
+                                      <button
+                                        type="button"
+                                        onClick={(e) => {
+                                          e.stopPropagation();
+                                          handleQuickApplySuggestedPrice(g, g.variants[0].suggestedPrice!);
+                                        }}
+                                        title="Đồng ý bán theo giá gợi ý này"
+                                        className="text-[11px] font-bold text-white bg-indigo-600 hover:bg-indigo-700 px-1.5 py-0.5 rounded shadow-xs transition-colors flex items-center gap-0.5"
+                                      >
+                                        <Check className="h-3 w-3" /> Dùng giá này
+                                      </button>
+                                    )}
+                                  </div>
+                                )}
                               </td>
 
                               <td className="px-6 py-4 text-center">
@@ -2102,10 +2920,10 @@ export function ProductsClient({
                                     <div className="text-xs font-bold text-slate-700 dark:text-neutral-200 uppercase tracking-wider flex items-center justify-between">
                                       <span>Chi tiết biến thể SKU ({vCount} biến thể của {g.name})</span>
                                     </div>
-                                    <div className="overflow-x-auto">
+                                    <div className="overflow-x-auto hover-scrollbars">
                                       <table className="w-full text-xs text-left">
                                         <thead>
-                                          <tr className="border-b dark:border-neutral-700 bg-slate-100/70 dark:bg-[#26262B] text-slate-600 dark:text-neutral-200 font-bold uppercase">
+                                          <tr className="border-b dark:border-neutral-700 bg-neutral-100/90 dark:bg-[#202025] text-neutral-600 dark:text-neutral-200 font-bold uppercase">
                                             <th className="px-3 py-2">STT</th>
                                             <th className="px-3 py-2">Màu sắc</th>
                                             <th className="px-3 py-2">Size</th>
@@ -2137,10 +2955,38 @@ export function ProductsClient({
                                                 {v.sku}
                                               </td>
                                               <td className="px-3 py-2.5 text-right font-mono text-slate-600 dark:text-neutral-300">
-                                                {v.costPrice.toLocaleString("vi-VN")} đ
+                                                {v.costPrice > 0 ? `${v.costPrice.toLocaleString("vi-VN")} đ` : "—"}
                                               </td>
-                                              <td className="px-3 py-2.5 text-right font-mono font-bold text-emerald-600 dark:text-emerald-400">
-                                                {v.sellingPrice.toLocaleString("vi-VN")} đ
+                                              <td className="px-3 py-2.5 text-right">
+                                                <div className="font-mono font-bold text-emerald-600 dark:text-emerald-400">
+                                                  {v.sellingPrice > 0 ? (
+                                                    `${v.sellingPrice.toLocaleString("vi-VN")} đ`
+                                                  ) : (
+                                                    <span className="text-amber-600 dark:text-amber-400 font-sans text-[11px] px-1.5 py-0.5 rounded bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800/60 font-semibold">
+                                                      Chờ đơn NSX
+                                                    </span>
+                                                  )}
+                                                </div>
+                                                {v.suggestedPrice && v.suggestedPrice > 0 && v.suggestedPrice !== v.sellingPrice && (
+                                                  <div className="flex items-center justify-end gap-1 mt-0.5">
+                                                    <span className="text-[10px] font-semibold text-indigo-600 dark:text-indigo-400 bg-indigo-50 dark:bg-indigo-950/50 px-1 py-0.2 rounded border border-indigo-200/60 dark:border-indigo-800/60">
+                                                      💡 Gợi ý: {v.suggestedPrice.toLocaleString("vi-VN")} đ
+                                                    </span>
+                                                    {canEdit && (
+                                                      <button
+                                                        type="button"
+                                                        onClick={(e) => {
+                                                          e.stopPropagation();
+                                                          handleQuickApplyVariantSuggestedPrice(v, v.suggestedPrice!);
+                                                        }}
+                                                        title="Đồng ý bán theo giá gợi ý này"
+                                                        className="text-[10px] font-bold text-white bg-indigo-600 hover:bg-indigo-700 px-1 py-0.2 rounded shadow-xs transition-colors flex items-center gap-0.5"
+                                                      >
+                                                        <Check className="h-2.5 w-2.5" /> Dùng giá này
+                                                      </button>
+                                                    )}
+                                                  </div>
+                                                )}
                                               </td>
                                               <td className="px-3 py-2.5 text-center">
                                                 {canEdit && (
@@ -2235,15 +3081,15 @@ export function ProductsClient({
 
           {/* Table List of Inventory Stock */}
           <Card className="border-none shadow-sm overflow-hidden bg-white/80 dark:bg-[#18181B] dark:border-neutral-800 backdrop-blur-sm">
-            <CardHeader className="bg-slate-50/50 dark:bg-[#202024] border-b dark:border-neutral-800 pb-4 flex flex-row items-center justify-between">
-              <CardTitle className="text-base font-bold text-slate-900 dark:text-white">
+            <CardHeader className="bg-neutral-50/70 dark:bg-[#202024] border-b dark:border-neutral-800 pb-4 flex flex-row items-center justify-between">
+              <CardTitle className="text-base font-bold text-neutral-900 dark:text-white">
                 Chi tiết Tồn kho theo Dòng sản phẩm ({groupedInventoryProducts.length} dòng sản phẩm • {filteredInventoryProducts.length} biến thể)
               </CardTitle>
 
               <Select
                 value={inventoryStockFilter}
                 onChange={(e) => setInventoryStockFilter(e.target.value as any)}
-                className="w-48 text-xs"
+                className="w-48 text-xs bg-white dark:bg-[#18181B] border-neutral-200 dark:border-neutral-700"
               >
                 <option value="ALL">Tất cả mức tồn kho</option>
                 <option value="IN_STOCK">Còn hàng (&gt; 5)</option>
@@ -2252,10 +3098,10 @@ export function ProductsClient({
               </Select>
             </CardHeader>
             <CardContent className="p-0">
-              <div className="overflow-x-auto">
+              <div className="overflow-x-auto hover-scrollbars">
                 <table className="w-full text-sm text-left">
                   <thead>
-                    <tr className="border-b dark:border-neutral-800 bg-slate-50/50 dark:bg-[#222226] text-slate-500 dark:text-neutral-200 font-bold text-xs uppercase tracking-wider">
+                    <tr className="border-b dark:border-neutral-800 bg-neutral-100/90 dark:bg-[#202025] text-neutral-600 dark:text-neutral-300 font-bold text-xs uppercase tracking-wider">
                       <th className="px-4 py-3">Dòng Sản phẩm</th>
                       <th className="px-4 py-3">Mã gốc (SKU)</th>
                       <th className="px-4 py-3 text-center">Biến thể</th>
@@ -2313,6 +3159,13 @@ export function ProductsClient({
                                       {g.colorName && (
                                         <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-slate-100 dark:bg-[#28282C] border border-slate-200 dark:border-neutral-700 text-slate-800 dark:text-neutral-100 text-xs font-semibold">
                                           Màu: {g.colorName} {g.colorCode ? `(${g.colorCode})` : ""}
+                                        </span>
+                                      )}
+                                      {g.collectionName && (
+                                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-indigo-50 dark:bg-indigo-950/60 border border-indigo-200 dark:border-indigo-800/60 text-indigo-700 dark:text-indigo-300 text-[11px] font-semibold">
+                                          <Tag className="h-2.5 w-2.5 text-indigo-500 shrink-0" />
+                                          <span className="font-mono font-bold text-indigo-600 dark:text-indigo-400">{g.collectionCode}</span>
+                                          <span>{g.collectionName}</span>
                                         </span>
                                       )}
                                     </div>
@@ -2378,10 +3231,10 @@ export function ProductsClient({
                                     <div className="text-xs font-bold text-slate-700 dark:text-neutral-200 uppercase tracking-wider flex items-center justify-between">
                                       <span>Biến thể chi tiết ({vCount} size của {g.name}{g.colorName ? ` - Màu ${g.colorName}` : ""})</span>
                                     </div>
-                                    <div className="overflow-x-auto">
+                                    <div className="overflow-x-auto hover-scrollbars">
                                       <table className="w-full text-xs text-left">
                                         <thead>
-                                          <tr className="border-b dark:border-neutral-700 bg-slate-100/70 dark:bg-[#26262B] text-slate-600 dark:text-neutral-200 font-bold uppercase">
+                                          <tr className="border-b dark:border-neutral-700 bg-neutral-100/90 dark:bg-[#202025] text-neutral-600 dark:text-neutral-200 font-bold uppercase">
                                             <th className="px-3 py-2">STT</th>
                                             <th className="px-3 py-2">Mã SKU / Barcode</th>
                                             <th className="px-3 py-2">Màu sắc</th>
@@ -2526,7 +3379,7 @@ export function ProductsClient({
       {/* MODAL 2: QC KIỂM ĐỊNH & TỰ ĐỘNG CẬP NHẬT TỒN KHO & IN TEM BÁN HÀNG        */}
       {/* ========================================================================= */}
       {showQcModal && selectedPo && (
-        <div className="fixed inset-0 z-[100] flex items-center justify-center bg-slate-900/60 backdrop-blur-sm p-4 overflow-y-auto">
+        <div className="fixed inset-0 z-[100] flex items-center justify-center bg-black/75 backdrop-blur-md p-4 overflow-y-auto animate-in fade-in duration-150">
           <div className="bg-white dark:bg-[#18181B] dark:border dark:border-neutral-800 rounded-2xl shadow-2xl max-w-xl w-full p-6 space-y-6 max-h-[90vh] overflow-y-auto">
             <div className="flex items-center justify-between border-b dark:border-neutral-800 pb-4">
               <div>
@@ -2686,7 +3539,7 @@ export function ProductsClient({
       {/* MODAL 3: PHIẾU HÀNG LỖI TRẢ NSX / BẢO HÀNH CHI TIẾT                       */}
       {/* ========================================================================= */}
       {showReturnDefectModal && selectedReturnPo && (
-        <div className="fixed inset-0 z-[100] flex items-center justify-center bg-slate-900/60 backdrop-blur-sm p-4 overflow-y-auto">
+        <div className="fixed inset-0 z-[100] flex items-center justify-center bg-black/75 backdrop-blur-md p-4 overflow-y-auto animate-in fade-in duration-150">
           <div className="bg-white dark:bg-[#18181B] dark:border dark:border-neutral-800 rounded-2xl shadow-2xl max-w-lg w-full p-6 space-y-6 max-h-[90vh] overflow-y-auto">
             <div className="flex items-center justify-between border-b dark:border-neutral-800 pb-4">
               <div className="flex items-center gap-2 text-rose-600 dark:text-rose-400">
@@ -2738,7 +3591,7 @@ export function ProductsClient({
       {/* MODAL 4: TRA CỨU BARCODE & LỊCH SỬ LÔ HÀNG KHO (TAB TỒN KHO)              */}
       {/* ========================================================================= */}
       {showInventoryLookupDrawer && selectedInventoryProduct && (
-        <div className="fixed inset-0 z-[100] flex items-center justify-center bg-slate-900/60 backdrop-blur-sm p-4 overflow-y-auto">
+        <div className="fixed inset-0 z-[100] flex items-center justify-center bg-black/75 backdrop-blur-md p-4 overflow-y-auto animate-in fade-in duration-150">
           <div className="bg-white dark:bg-[#18181B] dark:border dark:border-neutral-800 rounded-2xl shadow-2xl max-w-2xl w-full p-6 space-y-6 max-h-[90vh] overflow-y-auto">
             <div className="flex items-center justify-between border-b dark:border-neutral-800 pb-4">
               <div className="flex items-center gap-2">
@@ -2865,27 +3718,36 @@ export function ProductsClient({
       {/* MODAL 5: TẠO PHIẾU ĐẶT XƯỞNG MỚI (NHIỀU SẢN PHẨM & BIẾN THỂ)             */}
       {/* ========================================================================= */}
       {showAddPoModal && (
-        <div className="fixed inset-0 z-[100] flex items-center justify-center bg-slate-900/60 backdrop-blur-sm p-4 overflow-y-auto">
-          <div className="bg-white dark:bg-[#18181B] dark:border dark:border-neutral-800 rounded-2xl shadow-2xl max-w-3xl w-full p-6 space-y-6 max-h-[95vh] overflow-y-auto">
+        <div className="fixed inset-0 z-[100] flex items-center justify-center bg-black/75 backdrop-blur-md p-4 overflow-y-auto animate-in fade-in duration-150">
+          <div className="bg-white dark:bg-[#18181B] dark:border dark:border-neutral-800 rounded-2xl shadow-2xl w-full max-w-4xl lg:max-w-5xl xl:max-w-6xl 2xl:max-w-7xl p-6 space-y-6 max-h-[95vh] overflow-y-auto hover-scrollbars">
             <div className="flex items-center justify-between border-b dark:border-neutral-800 pb-4">
-              <div>
-                <h3 className="text-lg font-bold text-slate-900 dark:text-white flex items-center gap-2">
-                  <Truck className="h-5 w-5 text-indigo-600 dark:text-indigo-400" /> Tạo phiếu đặt NSX (Đặt hàng xưởng)
-                </h3>
-                <p className="text-xs text-slate-500 dark:text-neutral-400 mt-0.5">
-                  Đặt 1 lúc nhiều sản phẩm và các biến thể Màu / Size với số lượng riêng biệt.
-                </p>
+              <div className="flex items-center gap-2.5">
+                <span className="p-2 bg-neutral-900 dark:bg-white text-white dark:text-neutral-900 rounded-xl shadow-xs">
+                  <Truck className="h-5 w-5" />
+                </span>
+                <div>
+                  <div className="flex items-center gap-1.5">
+                    <h3 className="text-lg font-bold text-neutral-900 dark:text-white">
+                      Tạo phiếu đặt NSX (Đặt hàng xưởng)
+                    </h3>
+                    <FastInfoTooltip
+                      content="Đặt 1 lúc nhiều sản phẩm và các biến thể Màu / Size với số lượng riêng biệt từ Nhà sản xuất."
+                      side="bottom"
+                      align="left"
+                    />
+                  </div>
+                </div>
               </div>
-              <button onClick={() => setShowAddPoModal(false)} className="text-slate-400 hover:text-slate-600 dark:hover:text-neutral-200">
+              <button onClick={() => setShowAddPoModal(false)} className="text-neutral-400 hover:text-neutral-600 dark:hover:text-neutral-200">
                 <X className="h-5 w-5" />
               </button>
             </div>
 
             <form onSubmit={handleCreatePo} className="space-y-4">
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 bg-slate-50 dark:bg-[#202024] p-4 rounded-xl border border-slate-200 dark:border-neutral-700">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 bg-neutral-50 dark:bg-[#151518] p-4 rounded-xl border border-neutral-200 dark:border-neutral-800">
                 <div>
                   <div className="flex items-center justify-between mb-1">
-                    <label className="block text-xs font-bold text-slate-700 dark:text-neutral-300">Nhà sản xuất (NSX) *</label>
+                    <label className="block text-xs font-bold text-neutral-700 dark:text-neutral-300">Nhà sản xuất (NSX) *</label>
                     <button
                       type="button"
                       onClick={() => {
@@ -2897,7 +3759,7 @@ export function ProductsClient({
                         setMfrTaxId("");
                         setShowMfrModal(true);
                       }}
-                      className="text-xs text-indigo-600 dark:text-indigo-400 font-bold hover:underline"
+                      className="text-xs text-neutral-800 dark:text-neutral-200 font-bold hover:underline"
                     >
                       + Thêm mới
                     </button>
@@ -2906,7 +3768,7 @@ export function ProductsClient({
                     value={poMfrName}
                     onChange={(e) => setPoMfrName(e.target.value)}
                     required
-                    className="bg-white dark:bg-[#18181B] text-xs"
+                    className="bg-white dark:bg-[#18181B] border-neutral-200 dark:border-neutral-800 text-xs"
                   >
                     <option value="">-- Chọn Nhà sản xuất --</option>
                     {manufacturers.map((m) => (
@@ -2918,145 +3780,511 @@ export function ProductsClient({
                 </div>
 
                 <div>
-                  <label className="block text-xs font-bold text-slate-700 dark:text-neutral-300 mb-1">Ngày đặt hàng (OD)</label>
+                  <label className="block text-xs font-bold text-neutral-700 dark:text-neutral-300 mb-1">Ngày đặt hàng (OD)</label>
                   <Input
                     type="date"
                     value={poOrderDate}
                     onChange={(e) => setPoOrderDate(e.target.value)}
-                    className="bg-white dark:bg-[#18181B] dark:border-neutral-700/80 dark:text-white text-xs font-mono"
+                    className="bg-white dark:bg-[#18181B] border-neutral-200 dark:border-neutral-800 dark:text-white text-xs font-mono"
                   />
                 </div>
 
                 <div>
-                  <label className="block text-xs font-bold text-slate-700 dark:text-neutral-300 mb-1">Ngày hẹn giao NSX *</label>
+                  <label className="block text-xs font-bold text-neutral-700 dark:text-neutral-300 mb-1">Ngày hẹn giao NSX *</label>
                   <Input
                     type="date"
                     value={poExpectedDate}
                     onChange={(e) => setPoExpectedDate(e.target.value)}
                     required
-                    className="bg-white dark:bg-[#18181B] dark:border-neutral-700/80 dark:text-white text-xs font-mono"
+                    className="bg-white dark:bg-[#18181B] border-neutral-200 dark:border-neutral-800 dark:text-white text-xs font-mono"
                   />
                 </div>
               </div>
 
-              {/* Dynamic Table of Products / SKU Variants to Order */}
-              <div className="space-y-2">
+              {/* Danh sách các cụm sản phẩm (Tự động gom nhóm theo mã 5 ký tự đầu) */}
+              <div className="space-y-5">
                 <div className="flex items-center justify-between">
-                  <h4 className="font-bold text-xs text-slate-700 dark:text-neutral-200 uppercase tracking-wider flex items-center gap-1.5">
-                    <Package className="h-4 w-4 text-indigo-600 dark:text-indigo-400" /> Danh sách sản phẩm & biến thể đặt hàng ({poItems.length})
-                  </h4>
+                  <div className="flex items-center gap-1.5">
+                    <h4 className="font-bold text-xs text-neutral-800 dark:text-neutral-200 uppercase tracking-wider flex items-center gap-1.5">
+                      <Layers className="h-4 w-4 text-neutral-700 dark:text-neutral-300" /> Danh sách mặt hàng & biến thể đặt xưởng ({poClusters.length} mặt hàng)
+                    </h4>
+                    <FastInfoTooltip
+                      content="Hệ thống tự động gom các biến thể có cùng mã 5 ký tự đầu thành 1 cụm sản phẩm để bóc tách chi phí và định giá riêng biệt."
+                      side="bottom"
+                      align="left"
+                    />
+                  </div>
                   <Button
                     type="button"
                     variant="outline"
                     size="sm"
                     onClick={addPoItemRow}
-                    className="border-indigo-200 dark:border-neutral-700 text-indigo-600 dark:text-indigo-300 bg-transparent dark:bg-[#242428] hover:bg-indigo-50 dark:hover:bg-[#2C2C32] text-xs font-bold h-8"
+                    className="border-neutral-300 dark:border-neutral-700 text-neutral-800 dark:text-neutral-200 bg-white dark:bg-[#202024] hover:bg-neutral-100 dark:hover:bg-[#2A2A30] text-xs font-bold h-8 shadow-xs"
                   >
-                    <Plus className="h-3.5 w-3.5 mr-1" /> Thêm sản phẩm / biến thể
+                    <PlusCircle className="h-3.5 w-3.5 mr-1.5" /> Thêm sản phẩm mới vào đơn
                   </Button>
                 </div>
 
-                <div className="overflow-x-auto rounded-xl border border-slate-200 dark:border-neutral-700">
-                  <table className="w-full text-xs text-left">
-                    <thead>
-                      <tr className="bg-slate-100/80 dark:bg-[#26262B] border-b dark:border-neutral-700 text-slate-600 dark:text-neutral-200 uppercase font-bold">
-                        <th className="px-3 py-2.5">#</th>
-                        <th className="px-3 py-2.5">Chọn Sản Phẩm / SKU</th>
-                        <th className="px-3 py-2.5">Mã SKU</th>
-                        <th className="px-3 py-2.5">Màu / Size</th>
-                        <th className="px-3 py-2.5 w-32 text-center">Số lượng đặt</th>
-                        <th className="px-3 py-2.5 w-12 text-center">Xóa</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-slate-100 dark:divide-neutral-800">
-                      {poItems.map((item, idx) => (
-                        <tr key={item.id} className="hover:bg-slate-50 dark:hover:bg-white/5">
-                          <td className="px-3 py-2 text-slate-400 dark:text-neutral-500 font-mono">{idx + 1}</td>
-                          <td className="px-3 py-2">
-                            <Select
-                              value={item.productId}
-                              onChange={(e) => updatePoItemRow(item.id, "productId", e.target.value)}
-                              className="text-xs bg-white dark:bg-[#18181B]"
-                            >
-                              <option value="">-- Chọn sản phẩm từ danh mục --</option>
-                              {products.map((p) => (
-                                <option key={p.id} value={p.id}>
-                                  {p.name} {p.colorName ? `• ${p.colorName}` : ""} {p.sizeName ? `(${p.sizeName})` : ""} [SKU: {p.sku}]
-                                </option>
-                              ))}
-                            </Select>
-                          </td>
-                          <td className="px-3 py-2 font-mono font-bold text-indigo-600 dark:text-indigo-300">
-                            <Input
-                              value={item.sku}
-                              onChange={(e) => updatePoItemRow(item.id, "sku", e.target.value)}
-                              placeholder="SKU"
-                              className="text-xs font-mono h-8 dark:bg-[#18181B] dark:border-neutral-700/80 dark:text-white"
-                            />
-                          </td>
-                          <td className="px-3 py-2">
-                            <div className="grid grid-cols-2 gap-1">
-                              <Input
-                                value={item.colorName}
-                                onChange={(e) => updatePoItemRow(item.id, "colorName", e.target.value)}
-                                placeholder="Màu sắc"
-                                className="text-xs h-8 dark:bg-[#18181B] dark:border-neutral-700/80 dark:text-white"
-                              />
-                              <Input
-                                value={item.sizeName}
-                                onChange={(e) => updatePoItemRow(item.id, "sizeName", e.target.value)}
-                                placeholder="Size"
-                                className="text-xs h-8 dark:bg-[#18181B] dark:border-neutral-700/80 dark:text-white"
-                              />
-                            </div>
-                          </td>
-                          <td className="px-3 py-2 text-center">
-                            <Input
-                              type="number"
-                              min={1}
-                              value={item.orderQuantity}
-                              onChange={(e) => updatePoItemRow(item.id, "orderQuantity", Number(e.target.value) || 0)}
-                              className="text-xs font-mono font-bold text-center h-8 dark:bg-[#18181B] dark:border-neutral-700/80 dark:text-white"
-                              required
-                            />
-                          </td>
-                          <td className="px-3 py-2 text-center">
-                            {poItems.length > 1 && (
-                              <button
-                                type="button"
-                                onClick={() => removePoItemRow(item.id)}
-                                className="text-slate-400 hover:text-rose-600 dark:hover:text-rose-400 transition-colors p-1"
-                              >
-                                <Trash2 className="h-4 w-4" />
-                              </button>
+                {poClusters.map((cluster, cIdx) => (
+                  <div
+                    key={cluster.key}
+                    className="rounded-2xl border border-neutral-200 dark:border-neutral-800 bg-neutral-50/50 dark:bg-[#18181B] p-4 space-y-4 shadow-xs"
+                  >
+                    {/* Header Cụm Sản phẩm */}
+                    <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 border-b border-neutral-200 dark:border-neutral-800 pb-3">
+                      <div className="flex items-center gap-2.5">
+                        <span className="p-2 bg-neutral-900 dark:bg-white text-white dark:text-neutral-900 rounded-xl shadow-xs">
+                          <Package className="h-4 w-4" />
+                        </span>
+                        <div>
+                          <div className="flex items-center gap-2">
+                            <h5 className="text-sm font-bold text-neutral-900 dark:text-white">
+                              {cluster.productName || (cluster.isTemp ? `Sản phẩm #${cIdx + 1} (Chưa chọn)` : `Sản phẩm ${cluster.prefix}`)}
+                            </h5>
+                            {cluster.prefix && (
+                              <Badge className="bg-neutral-200/80 text-neutral-800 dark:bg-neutral-800 dark:text-neutral-200 border-neutral-300 dark:border-neutral-700 font-mono text-[11px] font-bold">
+                                Mã cụm: {cluster.prefix}
+                              </Badge>
                             )}
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
+                          </div>
+                          <p className="text-[11px] text-neutral-500 dark:text-neutral-400 mt-0.5 flex items-center gap-1.5 flex-wrap">
+                            <span>{cluster.items.length} biến thể • Tổng {cluster.totalQty.toLocaleString()} cái</span>
+                            <span className="text-[10px] text-neutral-400 dark:text-neutral-500 font-normal xl:hidden">
+                              (↔ Cuộn ngang để xem đủ cột)
+                            </span>
+                          </p>
+                        </div>
+                      </div>
+
+                      <div className="flex items-center gap-2">
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          onClick={() => addVariantToCluster(cluster.key, cluster.sampleSku, cluster.productName)}
+                          className="h-7 text-xs font-semibold text-neutral-800 dark:text-neutral-200 border-neutral-300 dark:border-neutral-700 bg-white dark:bg-[#202024] hover:bg-neutral-100 dark:hover:bg-[#28282E]"
+                        >
+                          <Plus className="h-3 w-3 mr-1" /> Thêm biến thể SKU
+                        </Button>
+                        {poClusters.length > 1 && (
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="sm"
+                            onClick={() => removeCluster(cluster.key)}
+                            className="h-7 text-xs text-rose-500 hover:text-rose-700 hover:bg-rose-50 dark:hover:bg-rose-950/30 px-2"
+                            title="Xóa cả cụm sản phẩm này"
+                          >
+                            <Trash2 className="h-3.5 w-3.5 mr-1" /> Xóa mặt hàng
+                          </Button>
+                        )}
+                      </div>
+                    </div>
+
+                    {/* Bảng danh sách các biến thể thuộc Cụm này */}
+                    <div
+                      onMouseEnter={() => setHoveredTableCluster(cluster.key)}
+                      onMouseLeave={() => setHoveredTableCluster(null)}
+                      className={cn(
+                        "overflow-x-auto table-scrollbar hover-scrollbars rounded-xl border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-[#151518] transition-all",
+                        hoveredTableCluster === cluster.key && "table-scrollbar-hovered"
+                      )}
+                    >
+                      <table className="w-full min-w-[780px] text-xs text-left">
+                        <thead>
+                          <tr className="bg-neutral-100/90 dark:bg-[#202025] border-b border-neutral-200 dark:border-neutral-800 text-neutral-600 dark:text-neutral-300 uppercase font-bold text-[11px]">
+                            <th className="px-2.5 py-2.5 w-8 text-center align-middle whitespace-nowrap">#</th>
+                            <th className="px-2.5 py-2.5 min-w-[220px] text-left align-middle whitespace-nowrap">Sản Phẩm / Biến Thể SKU</th>
+                            <th className="px-2.5 py-2.5 w-28 text-left align-middle whitespace-nowrap">Mã SKU</th>
+                            <th className="px-2.5 py-2.5 w-24 text-center align-middle whitespace-nowrap">Số lượng</th>
+                            <th className="px-2.5 py-2.5 w-36 text-right align-middle whitespace-nowrap">
+                              <div className="flex items-center justify-end gap-1">
+                                <span>Tổng tiền nhập</span>
+                                <FastInfoTooltip
+                                  content="Nhập giá đối với sản phẩm nhập nguyên chiếc (hệ thống tự chia đều theo số lượng cho từng cái)."
+                                  side="bottom"
+                                  align="right"
+                                />
+                              </div>
+                            </th>
+                            <th className="px-2.5 py-2.5 w-36 text-right align-middle whitespace-nowrap">
+                              <div className="flex items-center justify-end gap-1">
+                                <span>Đơn giá vốn/cái</span>
+                                <FastInfoTooltip
+                                  content="Tự động tính bằng Tổng tiền nhập chia cho Số lượng hoặc phân bổ từ Giá gộp nguyên chiếc cả cụm."
+                                  side="bottom"
+                                  align="right"
+                                />
+                              </div>
+                            </th>
+                            <th className="px-2.5 py-2.5 w-10 text-center align-middle whitespace-nowrap">Xóa</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-neutral-100 dark:divide-neutral-800">
+                          {cluster.items.map((item, idx) => (
+                            <tr key={item.id} className="hover:bg-neutral-50/80 dark:hover:bg-white/5">
+                              <td className="px-2.5 py-2 text-neutral-400 dark:text-neutral-500 font-mono text-center align-middle w-8">
+                                {idx + 1}
+                              </td>
+                              <td className="px-2.5 py-2 align-middle min-w-[240px]">
+                                <ProductSearchCombobox
+                                  products={products}
+                                  selectedProductId={item.productId}
+                                  preferredProductName={cluster.productName || cluster.items.find((i) => i.productName)?.productName}
+                                  preferredSkuPrefix={cluster.prefix || (cluster.sampleSku && cluster.sampleSku.length >= 5 ? cluster.sampleSku.slice(0, 5) : undefined)}
+                                  alreadySelectedIds={cluster.items.map((i) => i.productId).filter(Boolean) as string[]}
+                                  onSelect={(prod) => {
+                                    if (!prod) {
+                                      setPoItems((prev) =>
+                                        prev.map((row) =>
+                                          row.id === item.id
+                                            ? {
+                                                ...row,
+                                                productId: "",
+                                                productName: "",
+                                                sku: cluster.prefix || "",
+                                                colorName: "",
+                                                sizeName: "",
+                                                unitCost: 0,
+                                                lineTotalCost: 0,
+                                              }
+                                            : row
+                                        )
+                                      );
+                                    } else {
+                                      setPoItems((prev) =>
+                                        prev.map((row) => {
+                                          if (row.id !== item.id) return row;
+                                          const unit = prod.costPrice && prod.costPrice > 0 ? prod.costPrice : (row.unitCost || 0);
+                                          const qty = Number(row.orderQuantity) || 100;
+                                          return {
+                                            ...row,
+                                            productId: prod.id,
+                                            productName: prod.name,
+                                            sku: prod.sku,
+                                            colorName: prod.colorName || "",
+                                            sizeName: prod.sizeName || "",
+                                            unitCost: unit,
+                                            lineTotalCost: unit * qty,
+                                          };
+                                        })
+                                      );
+                                    }
+                                  }}
+                                />
+                                {(item.colorName || item.sizeName) && (
+                                  <div className="flex items-center gap-1.5 mt-1">
+                                    {item.colorName && (
+                                      <span className="text-[10px] px-1.5 py-0.5 rounded bg-neutral-100 dark:bg-neutral-800 text-neutral-700 dark:text-neutral-300 font-medium">
+                                        Màu: {item.colorName}
+                                      </span>
+                                    )}
+                                    {item.sizeName && (
+                                      <span className="text-[10px] px-1.5 py-0.5 rounded bg-neutral-100 dark:bg-neutral-800 text-neutral-700 dark:text-neutral-300 font-semibold font-mono">
+                                        Size: {item.sizeName}
+                                      </span>
+                                    )}
+                                  </div>
+                                )}
+                              </td>
+                              <td className="px-2.5 py-2 align-middle w-28">
+                                <Input
+                                  value={item.sku}
+                                  onChange={(e) => updatePoItemRow(item.id, "sku", e.target.value)}
+                                  placeholder="SKU"
+                                  className="text-xs font-mono h-8 bg-white dark:bg-[#18181B] border-neutral-200 dark:border-neutral-700/80 dark:text-white font-bold text-neutral-900 dark:text-neutral-100"
+                                />
+                              </td>
+                              <td className="px-2.5 py-2 text-center align-middle w-24">
+                                <Input
+                                  type="number"
+                                  min={1}
+                                  value={item.orderQuantity}
+                                  onChange={(e) => updatePoItemRow(item.id, "orderQuantity", Number(e.target.value) || 0)}
+                                  className="text-xs font-mono font-bold text-center h-8 bg-white dark:bg-[#18181B] border-neutral-200 dark:border-neutral-700/80 dark:text-white"
+                                  required
+                                />
+                              </td>
+                              <td className="px-2.5 py-2 text-right align-middle w-36">
+                                <Input
+                                  type="number"
+                                  min={0}
+                                  step={10000}
+                                  value={item.lineTotalCost !== undefined ? (item.lineTotalCost || "") : ""}
+                                  onChange={(e) => updatePoItemRow(item.id, "lineTotalCost", parseFloat(e.target.value) || 0)}
+                                  placeholder="0 ₫"
+                                  className="text-xs font-mono text-right h-8 bg-white dark:bg-[#18181B] border-neutral-200 dark:border-neutral-700/80 dark:text-white font-bold"
+                                />
+                              </td>
+                              {/* CỘT ĐƠN GIÁ VỐN/CÁI - KHÔNG NHẬP, TỰ TÍNH THEO YÊU CẦU CỦA USER */}
+                              <td className="px-2.5 py-2 text-right align-middle w-36">
+                                <div className="h-8 flex items-center justify-end px-2.5 rounded-lg bg-neutral-100/90 dark:bg-[#1E1E22] border border-neutral-200 dark:border-neutral-700/80 font-mono text-xs font-bold text-neutral-900 dark:text-neutral-100">
+                                  {(item.unitCost || 0) > 0 ? `${(item.unitCost || 0).toLocaleString("vi-VN")} ₫` : "0 ₫"}
+                                </div>
+                              </td>
+                              <td className="px-2.5 py-2 text-center align-middle w-10">
+                                {poItems.length > 1 && (
+                                  <button
+                                    type="button"
+                                    onClick={() => removePoItemRow(item.id)}
+                                    className="p-1.5 text-neutral-400 hover:text-rose-600 dark:hover:text-rose-400 hover:bg-neutral-100 dark:hover:bg-neutral-800 rounded-lg transition-colors"
+                                    title="Xóa biến thể này"
+                                  >
+                                    <Trash2 className="h-4 w-4" />
+                                  </button>
+                                )}
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+
+                    {/* Thanh Nhập Giá Gộp Cả Lô cho Cụm này */}
+                    <div className="p-2.5 bg-neutral-100/80 dark:bg-[#202025] rounded-xl border border-neutral-200 dark:border-neutral-800 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 text-xs">
+                      <div className="flex items-center gap-1.5">
+                        <Sparkles className="h-4 w-4 text-amber-500 shrink-0" />
+                        <span className="text-neutral-800 dark:text-[#E0E0E0] font-medium">
+                          Nhập giá gộp nguyên chiếc cho cả cụm ({cluster.items.length} biến thể - {cluster.totalQty} cái):
+                        </span>
+                        <FastInfoTooltip
+                          content="Dành cho trường hợp xưởng báo 1 mức giá chung cho cả lô gồm nhiều biến thể (màu, size). Hệ thống tự chia đều đơn giá theo số lượng cho từng dòng."
+                          side="top"
+                          align="left"
+                        />
+                      </div>
+                      <div className="flex items-center gap-2 shrink-0">
+                        <div className="relative w-40">
+                          <Input
+                            type="number"
+                            min={0}
+                            step={100000}
+                            value={poClusterBatchInputs[cluster.key] || ""}
+                            onChange={(e) => applyClusterBatchTotalCost(cluster.key, e.target.value)}
+                            placeholder="VD: 30000000"
+                            className="text-xs font-mono font-bold text-right h-8 pr-6 bg-white dark:bg-[#18181B] border-neutral-200 dark:border-neutral-700 text-neutral-900 dark:text-neutral-100"
+                          />
+                          <span className="absolute right-2 top-1.5 text-xs font-bold text-neutral-400">₫</span>
+                        </div>
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          onClick={() => {
+                            const val = poClusterBatchInputs[cluster.key];
+                            if (val) applyClusterBatchTotalCost(cluster.key, val);
+                          }}
+                          className="h-8 text-xs font-bold border-neutral-300 dark:border-neutral-700 text-neutral-800 dark:text-neutral-200 bg-white dark:bg-[#28282E] hover:bg-neutral-100 dark:hover:bg-[#323238]"
+                        >
+                          Chia đều
+                        </Button>
+                      </div>
+                    </div>
+
+                    {/* Khu vực Bóc Tách Chi Phí & Phí Phát Sinh Tùy Chỉnh Của Cụm */}
+                    <div className="p-3 bg-white dark:bg-[#151518] rounded-xl border border-neutral-200 dark:border-neutral-800 space-y-2.5">
+                      <div className="flex items-center justify-between">
+                        <div className="flex items-center gap-1.5">
+                          <Receipt className="h-4 w-4 text-neutral-700 dark:text-neutral-300" />
+                          <span className="text-xs font-bold text-neutral-800 dark:text-white uppercase tracking-wider">
+                            Bóc tách chi phí & Phí phát sinh
+                          </span>
+                          <FastInfoTooltip
+                            content="Bóc tách chi phí nguyên phụ liệu & gia công: Vải, công may, in ấn, thêu, vận chuyển, bao bì, phụ liệu... Tự do đặt tên để hệ thống cộng dồn vào giá vốn."
+                            side="top"
+                            align="left"
+                          />
+                        </div>
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          onClick={() => addCustomCostToCluster(cluster.key)}
+                          className="h-7 text-xs font-bold text-neutral-800 dark:text-neutral-200 border-neutral-300 dark:border-neutral-700 bg-neutral-50 dark:bg-[#202024] hover:bg-neutral-100 dark:hover:bg-[#28282E]"
+                        >
+                          <Plus className="h-3.5 w-3.5 mr-1" /> Thêm chi phí
+                        </Button>
+                      </div>
+
+                      {cluster.customCosts.length === 0 ? (
+                        <div className="text-[11px] text-neutral-400 dark:text-neutral-500 italic py-1 flex items-center gap-1.5">
+                          <span>Chưa có chi phí bóc tách phụ thêm cho mặt hàng này.</span>
+                        </div>
+                      ) : (
+                        <div className="space-y-2">
+                          <div className="space-y-2">
+                            {cluster.customCosts.map((c) => (
+                              <div
+                                key={c.id}
+                                className="flex items-center gap-2.5 p-2 rounded-xl bg-neutral-50 dark:bg-[#1E1E22] border border-neutral-200 dark:border-neutral-700/80 w-full"
+                              >
+                                <Input
+                                  value={c.name}
+                                  onChange={(e) => updateCustomCost(cluster.key, c.id, "name", e.target.value)}
+                                  placeholder="Nhập tên chi phí (VD: Vải chính cotton 100%, Tiền công may hoàn thiện, In lụa 2 mặt, Cước xe tải, Bao bì...)"
+                                  className="text-xs h-8 flex-1 min-w-0 bg-white dark:bg-[#18181B] border-neutral-200 dark:border-neutral-700/80 rounded-lg text-neutral-900 dark:text-neutral-100 placeholder:text-neutral-400"
+                                />
+                                <div className="relative w-44 sm:w-52 shrink-0">
+                                  <Input
+                                    type="number"
+                                    min={0}
+                                    step={5000}
+                                    value={c.amount || ""}
+                                    onChange={(e) => updateCustomCost(cluster.key, c.id, "amount", parseFloat(e.target.value) || 0)}
+                                    placeholder="0"
+                                    className="text-xs font-mono font-bold text-right h-8 pr-6 bg-white dark:bg-[#18181B] border-neutral-200 dark:border-neutral-700/80 text-neutral-900 dark:text-neutral-100 rounded-lg"
+                                  />
+                                  <span className="absolute right-2 top-2 text-xs text-neutral-400 font-bold">₫</span>
+                                </div>
+                                <button
+                                  type="button"
+                                  onClick={() => removeCustomCost(cluster.key, c.id)}
+                                  className="p-1.5 text-neutral-400 hover:text-rose-600 dark:hover:text-rose-400 hover:bg-neutral-100 dark:hover:bg-neutral-800 rounded-lg transition-colors shrink-0"
+                                  title="Xóa chi phí này"
+                                >
+                                  <Trash2 className="h-4 w-4" />
+                                </button>
+                              </div>
+                            ))}
+                          </div>
+                          <div className="text-right text-[11px] font-semibold text-neutral-600 dark:text-neutral-400">
+                            Tổng chi phí bóc tách: <strong className="text-neutral-900 dark:text-neutral-100 font-mono">{cluster.totalCustomCosts.toLocaleString("vi-VN")} ₫</strong>
+                          </div>
+                        </div>
+                      )}
+                    </div>
+
+                    {/* Card Định Giá Gợi Ý Của Riêng Cụm Này */}
+                    <div className="grid grid-cols-1 sm:grid-cols-4 gap-3 bg-neutral-100/90 dark:bg-[#151518] p-3.5 rounded-xl border border-neutral-200 dark:border-neutral-800 text-xs">
+                      <div>
+                        <div className="flex items-center gap-1 mb-0.5">
+                          <span className="text-[11px] text-neutral-600 dark:text-neutral-400 font-medium">Giá vốn TB / cái:</span>
+                          <FastInfoTooltip
+                            content="Giá vốn trung bình = Tổng tiền hàng + tổng chi phí bóc tách chia cho tổng số lượng trong cụm này."
+                            side="top"
+                            align="left"
+                          />
+                        </div>
+                        <span className="text-base font-bold font-mono text-neutral-900 dark:text-white">
+                          {cluster.unitCostAvg.toLocaleString("vi-VN")} ₫
+                        </span>
+                        <span className="text-[10px] text-neutral-400 block mt-0.5 font-mono">
+                          Tổng chi phí: {cluster.totalClusterCost.toLocaleString("vi-VN")} ₫ ({cluster.totalQty} cái)
+                        </span>
+                      </div>
+
+                      <div>
+                        <div className="flex items-center gap-1 mb-1">
+                          <label className="text-[11px] font-semibold text-neutral-700 dark:text-neutral-300">
+                            % Lợi nhuận kỳ vọng / giá vốn:
+                          </label>
+                          <FastInfoTooltip
+                            content="Tỷ lệ lợi nhuận mong muốn trên giá vốn để tính giá bán đề xuất cho POS & Web và Sàn TMĐT. Khuyến khích trên 30% để đảm bảo an toàn sau khi trừ các chi phí vận hành và rủi ro hoàn hàng."
+                            side="top"
+                            align="left"
+                          />
+                        </div>
+                        <div className="relative w-28">
+                          <Input
+                            type="number"
+                            min={5}
+                            max={90}
+                            value={poClusterMargins[cluster.key] ?? poTargetMargin}
+                            onChange={(e) => setPoClusterMargins((prev) => ({ ...prev, [cluster.key]: e.target.value }))}
+                            className="text-xs font-mono h-8 bg-white dark:bg-[#18181B] border-neutral-200 dark:border-neutral-700/80 pr-6 font-bold text-neutral-900 dark:text-neutral-100 rounded-lg"
+                          />
+                          <span className="absolute right-2 top-2 text-xs font-bold text-neutral-400">%</span>
+                        </div>
+                        <span className="text-[10px] text-amber-600 dark:text-amber-400 font-medium block mt-1">
+                          Khuyến khích trên 30%
+                        </span>
+                      </div>
+
+                      <div className="border-t sm:border-t-0 sm:border-l border-neutral-200 dark:border-neutral-800 pt-2 sm:pt-0 sm:pl-3">
+                        <div className="flex items-center gap-1 mb-0.5">
+                          <span className="text-[11px] text-emerald-600 dark:text-emerald-400 font-semibold flex items-center gap-1">
+                            <Sparkles className="h-3 w-3" /> Gợi ý giá POS & Web:
+                          </span>
+                          <FastInfoTooltip
+                            content="Giá bán đề xuất = Giá vốn TB + Lợi nhuận kỳ vọng + Chi phí cố định phân bổ (mặt bằng, kho bãi, nhân sự) từ Tab Chi phí."
+                            side="top"
+                            align="center"
+                          />
+                        </div>
+                        <span className="text-base font-black font-mono text-emerald-600 dark:text-emerald-400 block">
+                          {cluster.suggestedPosPrice.toLocaleString("vi-VN")} ₫
+                        </span>
+                        {unitFixedCost > 0 && (
+                          <span className="text-[10px] text-neutral-400 block">
+                            (+{unitFixedCost.toLocaleString("vi-VN")}đ cố định mặt bằng/kho)
+                          </span>
+                        )}
+                      </div>
+
+                      <div className="border-t sm:border-t-0 sm:border-l border-neutral-200 dark:border-neutral-800 pt-2 sm:pt-0 sm:pl-3">
+                        <div className="flex items-center gap-1 mb-0.5">
+                          <span className="text-[11px] text-orange-600 dark:text-orange-400 font-semibold block">
+                            Gợi ý giá Sàn TMĐT:
+                          </span>
+                          <FastInfoTooltip
+                            content="Giá bán đề xuất trên sàn TMĐT (Shopee, TikTok Shop...): Đã cộng thêm 23.5% để bù trừ phí sàn, phí thanh toán, voucher trợ giá và thuế."
+                            side="top"
+                            align="right"
+                          />
+                        </div>
+                        <span className="text-base font-bold font-mono text-orange-600 dark:text-orange-400 block">
+                          {cluster.suggestedShopeePrice.toLocaleString("vi-VN")} ₫
+                        </span>
+                      </div>
+                    </div>
+                  </div>
+                ))}
+
+                {/* Nút thêm sản phẩm mới ở cuối danh sách cụm */}
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={addPoItemRow}
+                  className="w-full border-dashed border-2 border-neutral-300 dark:border-neutral-700 hover:border-neutral-400 dark:hover:border-neutral-500 text-neutral-800 dark:text-neutral-200 h-10 font-bold text-xs"
+                >
+                  <PlusCircle className="h-4 w-4 mr-1.5" /> Thêm sản phẩm mới khác vào đơn đặt xưởng
+                </Button>
               </div>
 
+              {/* Fixed Cost Allocation Indicator */}
+              {unitFixedCost > 0 && (
+                <div className="flex items-center gap-2 text-xs text-neutral-700 dark:text-neutral-300 bg-neutral-100 dark:bg-[#151518] px-3 py-1.5 rounded-lg border border-neutral-200 dark:border-neutral-800">
+                  <Building2 className="h-4 w-4 text-neutral-500 shrink-0" />
+                  <span>
+                    Đã cộng <strong>+{unitFixedCost.toLocaleString("vi-VN")} ₫ / cái</strong> chi phí cố định (mặt bằng, nhân sự, kho bãi) từ Tab Chi phí vào Giá bán gợi ý POS & Web.
+                  </span>
+                </div>
+              )}
+
               <div>
-                <label className="block text-xs font-semibold text-slate-700 dark:text-neutral-300 mb-1">Ghi chú & Quy cách may của lô hàng</label>
+                <label className="block text-xs font-semibold text-neutral-700 dark:text-neutral-300 mb-1">Ghi chú & Quy cách may của lô hàng</label>
                 <Input
                   value={poNotes}
                   onChange={(e) => setPoNotes(e.target.value)}
                   placeholder="Ví dụ: Đính nhãn mác đúng quy chuẩn, đóng nút inox chắc chắn..."
-                  className="text-xs dark:bg-[#202024] dark:border-neutral-700/80 dark:text-white"
+                  className="text-xs bg-white dark:bg-[#151518] border-neutral-200 dark:border-neutral-700/80 dark:text-white"
                 />
               </div>
 
               <div className="flex items-center justify-between border-t dark:border-neutral-800 pt-4">
-                <div className="text-xs text-slate-600 dark:text-neutral-300 font-medium">
-                  Tổng đặt: <strong className="text-indigo-700 dark:text-indigo-300 font-mono text-sm">{poItems.reduce((acc, i) => acc + (i.orderQuantity || 0), 0).toLocaleString()} cái</strong> ({poItems.length} mặt hàng)
+                <div className="text-xs text-neutral-600 dark:text-neutral-300 font-medium">
+                  Tổng đặt: <strong className="text-neutral-900 dark:text-white font-mono text-sm">{poOverallSummary.totalQty.toLocaleString()} cái</strong> ({poOverallSummary.clusterCount} mặt hàng, {poItems.length} biến thể)
+                  {poOverallSummary.totalCost > 0 && (
+                    <span className="ml-2 font-mono text-neutral-500">
+                      • Tổng chi phí: <strong className="text-neutral-900 dark:text-white">{poOverallSummary.totalCost.toLocaleString("vi-VN")} ₫</strong>
+                    </span>
+                  )}
                 </div>
                 <div className="flex items-center gap-2">
-                  <Button type="button" variant="outline" onClick={() => setShowAddPoModal(false)} className="dark:bg-[#242428] dark:border-neutral-700 dark:text-neutral-200">
+                  <Button type="button" variant="outline" onClick={() => setShowAddPoModal(false)} className="dark:bg-[#202024] dark:border-neutral-700 dark:text-neutral-200">
                     Hủy
                   </Button>
-                  <Button type="submit" className="bg-indigo-600 hover:bg-indigo-700 text-white font-bold">
+                  <Button type="submit" className="bg-neutral-900 hover:bg-neutral-800 dark:bg-white dark:hover:bg-neutral-200 text-white dark:text-neutral-900 font-bold shadow-sm">
                     <Truck className="h-4 w-4 mr-2" /> Tạo đơn NSX & In Tem Lô
                   </Button>
                 </div>
@@ -3071,52 +4299,52 @@ export function ProductsClient({
       {/* ========================================================================= */}
       {showBatchDetailModal && selectedPoForDetail && (
         <div className="fixed inset-0 z-[100] flex items-center justify-center p-4 overflow-y-auto">
-          <div className="fixed inset-0 w-full h-full min-h-screen bg-slate-900/60 backdrop-blur-sm" onClick={() => setShowBatchDetailModal(false)} />
-          <div className="relative z-10 bg-white dark:bg-[#18181B] dark:border dark:border-neutral-800 rounded-2xl shadow-2xl max-w-3xl w-full p-6 space-y-6 max-h-[95vh] overflow-y-auto">
+          <div className="fixed inset-0 w-full h-full min-h-screen bg-black/75 backdrop-blur-md" onClick={() => setShowBatchDetailModal(false)} />
+          <div className="relative z-10 bg-white dark:bg-[#18181B] dark:border dark:border-neutral-800 rounded-2xl shadow-2xl w-full max-w-4xl lg:max-w-5xl xl:max-w-6xl p-6 space-y-6 max-h-[95vh] overflow-y-auto hover-scrollbars">
             <div className="flex items-center justify-between border-b dark:border-neutral-800 pb-4">
               <div>
                 <div className="flex items-center gap-2">
-                  <h3 className="text-xl font-bold text-slate-900 dark:text-white font-mono">
+                  <h3 className="text-xl font-bold text-neutral-900 dark:text-white font-mono">
                     {selectedPoForDetail.batchCode}
                   </h3>
-                  <Badge className="bg-indigo-100 text-indigo-700 border-indigo-200 dark:bg-indigo-950/70 dark:text-indigo-300 dark:border-indigo-800/60 font-semibold">
+                  <Badge className="bg-neutral-100 text-neutral-800 border-neutral-300 dark:bg-neutral-800 dark:text-neutral-200 dark:border-neutral-700 font-semibold">
                     PO: {selectedPoForDetail.code}
                   </Badge>
                 </div>
-                <p className="text-xs text-slate-500 dark:text-neutral-400 mt-1">
-                  Nhà sản xuất: <strong className="text-slate-900 dark:text-white">{selectedPoForDetail.manufacturerName}</strong>
+                <p className="text-xs text-neutral-500 dark:text-neutral-400 mt-1">
+                  Nhà sản xuất: <strong className="text-neutral-900 dark:text-white">{selectedPoForDetail.manufacturerName}</strong>
                 </p>
               </div>
-              <button onClick={() => setShowBatchDetailModal(false)} className="text-slate-400 hover:text-slate-600 dark:hover:text-neutral-200">
+              <button onClick={() => setShowBatchDetailModal(false)} className="text-neutral-400 hover:text-neutral-600 dark:hover:text-neutral-200">
                 <X className="h-5 w-5" />
               </button>
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 bg-slate-50 dark:bg-[#202024] p-4 rounded-xl border border-slate-200 dark:border-neutral-700 text-xs">
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 bg-neutral-50 dark:bg-[#151518] p-4 rounded-xl border border-neutral-200 dark:border-neutral-800 text-xs">
               <div>
-                <span className="text-slate-500 dark:text-neutral-400 block">Ngày đặt hàng (OD):</span>
-                <span className="font-bold text-slate-900 dark:text-white">{selectedPoForDetail.orderDate}</span>
+                <span className="text-neutral-500 dark:text-neutral-400 block">Ngày đặt hàng (OD):</span>
+                <span className="font-bold text-neutral-900 dark:text-white">{selectedPoForDetail.orderDate}</span>
               </div>
               <div>
-                <span className="text-slate-500 dark:text-neutral-400 block">Ngày hẹn giao:</span>
-                <span className="font-bold text-indigo-600 dark:text-indigo-400">{selectedPoForDetail.expectedDate}</span>
+                <span className="text-neutral-500 dark:text-neutral-400 block">Ngày hẹn giao:</span>
+                <span className="font-bold text-neutral-900 dark:text-neutral-200">{selectedPoForDetail.expectedDate}</span>
               </div>
               <div>
-                <span className="text-slate-500 dark:text-neutral-400 block">Ngày nhập kho (RC):</span>
+                <span className="text-neutral-500 dark:text-neutral-400 block">Ngày nhập kho (RC):</span>
                 <span className="font-bold text-emerald-600 dark:text-emerald-400">{selectedPoForDetail.receivedDate || "Đang sản xuất"}</span>
               </div>
             </div>
 
             {/* Table of items/variants in the order */}
             <div className="space-y-2">
-              <h4 className="font-bold text-xs text-slate-700 dark:text-neutral-200 uppercase tracking-wider flex items-center justify-between">
+              <h4 className="font-bold text-xs text-neutral-700 dark:text-neutral-200 uppercase tracking-wider flex items-center justify-between">
                 <span>Danh sách sản phẩm & biến thể trong lô ({selectedPoForDetail.items?.length || 1} mặt hàng)</span>
-                <span className="font-mono text-indigo-700 dark:text-indigo-300 font-bold">Tổng đặt: {selectedPoForDetail.orderQuantity.toLocaleString()} cái</span>
+                <span className="font-mono text-neutral-900 dark:text-white font-bold">Tổng đặt: {selectedPoForDetail.orderQuantity.toLocaleString()} cái</span>
               </h4>
-              <div className="overflow-x-auto rounded-xl border border-slate-200 dark:border-neutral-700">
-                <table className="w-full text-xs text-left">
+              <div className="overflow-x-auto table-scrollbar hover-scrollbars rounded-xl border border-neutral-200 dark:border-neutral-800">
+                <table className="w-full min-w-[700px] text-xs text-left">
                   <thead>
-                    <tr className="border-b dark:border-neutral-700 bg-slate-100/80 dark:bg-[#26262B] text-slate-600 dark:text-neutral-200 font-bold uppercase">
+                    <tr className="border-b dark:border-neutral-800 bg-neutral-100/90 dark:bg-[#202025] text-neutral-600 dark:text-neutral-300 font-bold uppercase">
                       <th className="px-3 py-2.5">STT</th>
                       <th className="px-3 py-2.5">Tên sản phẩm</th>
                       <th className="px-3 py-2.5">Mã SKU</th>
@@ -3127,7 +4355,7 @@ export function ProductsClient({
                       <th className="px-3 py-2.5 text-center">Thao tác</th>
                     </tr>
                   </thead>
-                  <tbody className="divide-y divide-slate-100 dark:divide-neutral-800">
+                  <tbody className="divide-y divide-neutral-100 dark:divide-neutral-800">
                     {(selectedPoForDetail.items || [
                       {
                         id: "item-1",
@@ -3138,14 +4366,14 @@ export function ProductsClient({
                         qcFailedQuantity: selectedPoForDetail.qcFailedQuantity,
                       }
                     ]).map((item, idx) => (
-                      <tr key={item.id || idx} className="hover:bg-slate-50 dark:hover:bg-white/5">
-                        <td className="px-3 py-2.5 text-slate-400 dark:text-neutral-500 font-mono">{idx + 1}</td>
-                        <td className="px-3 py-2.5 font-bold text-slate-900 dark:text-white">{item.productName}</td>
-                        <td className="px-3 py-2.5 font-mono text-indigo-600 dark:text-indigo-300 font-bold">{item.sku}</td>
-                        <td className="px-3 py-2.5 text-slate-600 dark:text-neutral-300">
+                      <tr key={item.id || idx} className="hover:bg-neutral-50 dark:hover:bg-white/5">
+                        <td className="px-3 py-2.5 text-neutral-400 dark:text-neutral-500 font-mono">{idx + 1}</td>
+                        <td className="px-3 py-2.5 font-bold text-neutral-900 dark:text-white">{item.productName}</td>
+                        <td className="px-3 py-2.5 font-mono text-neutral-900 dark:text-neutral-100 font-bold">{item.sku}</td>
+                        <td className="px-3 py-2.5 text-neutral-600 dark:text-neutral-300">
                           {item.colorName || item.sizeName ? `${item.colorName || ""} ${item.sizeName ? "• " + item.sizeName : ""}` : "—"}
                         </td>
-                        <td className="px-3 py-2.5 text-center font-mono font-bold text-slate-900 dark:text-white">{item.orderQuantity.toLocaleString()} cái</td>
+                        <td className="px-3 py-2.5 text-center font-mono font-bold text-neutral-900 dark:text-white">{item.orderQuantity.toLocaleString()} cái</td>
                         <td className="px-3 py-2.5 text-center font-mono font-bold text-emerald-600 dark:text-emerald-400">{(item.qcPassedQuantity || 0).toLocaleString()}</td>
                         <td className="px-3 py-2.5 text-center font-mono font-bold text-rose-600 dark:text-rose-400">{(item.qcFailedQuantity || 0).toLocaleString()}</td>
                         <td className="px-3 py-2.5 text-center">
@@ -3164,12 +4392,12 @@ export function ProductsClient({
                                 });
                                 setShowBatchLabelModal(true);
                               }}
-                              className="border-indigo-200 dark:border-neutral-700 text-indigo-600 dark:text-indigo-300 bg-transparent dark:bg-[#242428] hover:bg-indigo-50 dark:hover:bg-[#2C2C32] text-[11px] font-semibold h-7 px-2"
+                              className="border-neutral-300 dark:border-neutral-700 text-neutral-800 dark:text-neutral-200 bg-transparent dark:bg-[#202024] hover:bg-neutral-100 dark:hover:bg-[#2A2A30] text-[11px] font-semibold h-7 px-2"
                             >
                               <Barcode className="h-3 w-3 mr-1" /> In Tem Lô
                             </Button>
                           ) : (
-                            <span className="text-slate-400 dark:text-neutral-500">—</span>
+                            <span className="text-neutral-400 dark:text-neutral-500">—</span>
                           )}
                         </td>
                       </tr>
@@ -3180,9 +4408,9 @@ export function ProductsClient({
             </div>
 
             {selectedPoForDetail.qcNotes && (
-              <div className="p-3 bg-indigo-50/70 dark:bg-indigo-950/40 border border-indigo-100 dark:border-indigo-800/60 rounded-xl text-xs space-y-1">
-                <div className="font-bold text-indigo-900 dark:text-indigo-300">Ghi chú QC & Yêu cầu sản xuất:</div>
-                <div className="text-slate-700 dark:text-neutral-200">{selectedPoForDetail.qcNotes}</div>
+              <div className="p-3 bg-neutral-100 dark:bg-[#151518] border border-neutral-200 dark:border-neutral-800 rounded-xl text-xs space-y-1">
+                <div className="font-bold text-neutral-900 dark:text-white">Ghi chú QC & Yêu cầu sản xuất:</div>
+                <div className="text-neutral-700 dark:text-neutral-300">{selectedPoForDetail.qcNotes}</div>
               </div>
             )}
 
@@ -3201,7 +4429,7 @@ export function ProductsClient({
                       setSelectedPoForBatchLabel(selectedPoForDetail);
                       setShowBatchLabelModal(true);
                     }}
-                    className="bg-indigo-600 hover:bg-indigo-700 text-white font-bold"
+                    className="bg-neutral-900 hover:bg-neutral-800 dark:bg-white dark:hover:bg-neutral-200 text-white dark:text-neutral-900 font-bold"
                   >
                     <Barcode className="h-4 w-4 mr-2" /> In Tem Tất Cả Lô Hàng
                   </Button>
@@ -3258,22 +4486,22 @@ export function ProductsClient({
 
       {/* Modal Add Product (Tab Sản phẩm) */}
       {showAddModal && (
-        <div className="fixed inset-0 z-[100] flex items-center justify-center bg-slate-950/70 backdrop-blur-sm p-3 sm:p-4 overflow-y-auto">
-          <div className="bg-white dark:bg-[#18181B] dark:border dark:border-neutral-800 rounded-2xl shadow-2xl max-w-2xl w-full flex flex-col max-h-[90vh] overflow-hidden border border-slate-100">
+        <div className="fixed inset-0 z-[100] flex items-center justify-center bg-black/75 backdrop-blur-md p-3 sm:p-4 overflow-y-auto animate-in fade-in duration-150">
+          <div className="bg-white dark:bg-[#252526] dark:border dark:border-[#333333] rounded-2xl shadow-2xl max-w-2xl w-full flex flex-col max-h-[90vh] overflow-hidden border border-slate-100">
             {/* Modal Header */}
-            <div className="flex items-center justify-between px-6 py-4 border-b border-slate-100 dark:border-neutral-800 bg-slate-50/50 dark:bg-[#202024] shrink-0">
+            <div className="flex items-center justify-between px-6 py-4 border-b border-slate-100 dark:border-[#333333] bg-slate-50/50 dark:bg-[#1E1E1E] shrink-0">
               <div className="flex items-center gap-2.5">
                 <div className="p-2 rounded-xl bg-slate-900 dark:bg-white text-white dark:text-black shadow-md">
                   <Plus className="h-4 w-4 stroke-[3]" />
                 </div>
                 <div>
                   <h3 className="text-base font-bold text-slate-900 dark:text-white">Thêm sản phẩm mới</h3>
-                  <p className="text-xs text-slate-500 dark:text-neutral-400">Khai báo sản phẩm và tự động khởi tạo biến thể SKU</p>
+                  <p className="text-xs text-slate-500 dark:text-[#9D9D9D]">Khai báo sản phẩm và tự động khởi tạo biến thể SKU</p>
                 </div>
               </div>
               <button
                 onClick={() => setShowAddModal(false)}
-                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-neutral-200 hover:bg-slate-200/60 dark:hover:bg-neutral-800 transition-colors"
+                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-white hover:bg-slate-200/60 dark:hover:bg-[#2D2D30] transition-colors"
               >
                 <X className="h-5 w-5" />
               </button>
@@ -3282,10 +4510,10 @@ export function ProductsClient({
             {/* Scrollable Form Body */}
             <form onSubmit={handleAddProduct} className="flex flex-col flex-1 overflow-hidden">
               <div className="p-6 space-y-5 overflow-y-auto max-h-[calc(90vh-130px)]">
-                {/* SKU Preview Banner */}
-                <div className="p-4 rounded-xl bg-gradient-to-r from-slate-900 via-indigo-950 to-slate-900 text-white shadow-lg space-y-2 border border-white/10">
+                {/* SKU Preview Banner - Neutral Charcoal/Graphite with Amber highlights */}
+                <div className="p-4 rounded-xl bg-slate-900 dark:bg-[#1E1E1E] text-white shadow-lg space-y-2 border border-slate-800 dark:border-[#3C3C3C]">
                   <div className="flex items-center justify-between">
-                    <span className="text-[11px] font-bold uppercase tracking-wider text-indigo-300 flex items-center gap-1.5">
+                    <span className="text-[11px] font-bold uppercase tracking-wider text-slate-300 dark:text-[#CCCCCC] flex items-center gap-1.5">
                       <Sparkles className="h-3.5 w-3.5 text-amber-400" /> Mã SKU Tự Động Sinh:
                     </span>
                     <span className="px-2.5 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 border border-emerald-500/30 text-[11px] font-semibold">
@@ -3297,12 +4525,15 @@ export function ProductsClient({
                       <span className="font-mono font-black text-2xl tracking-wider text-amber-300">
                         {previewData.skuPreview}
                       </span>
-                      <span className="text-xs text-slate-300 bg-white/10 px-2 py-0.5 rounded font-mono">
+                      <span className="text-xs text-slate-300 dark:text-[#CCCCCC] bg-white/10 dark:bg-[#2D2D30] border border-white/10 dark:border-[#3C3C3C] px-2 py-0.5 rounded font-mono">
                         [{previewData.catLet} + {previewData.subcatLet} + {previewData.itemCode}]
+                      </span>
+                      <span className="text-[11px] px-2 py-0.5 rounded-full bg-amber-400/20 text-amber-300 border border-amber-400/30 font-semibold font-mono">
+                        {previewData.skuLength} ký tự
                       </span>
                     </div>
                     {previewData.variantCount > 1 && (
-                      <span className="bg-indigo-500/30 text-indigo-200 border border-indigo-400/30 px-2.5 py-0.5 rounded-full text-xs font-medium">
+                      <span className="bg-white/10 dark:bg-[#2D2D30] text-slate-200 dark:text-[#E0E0E0] border border-white/20 dark:border-[#3C3C3C] px-2.5 py-0.5 rounded-full text-xs font-medium">
                         Tạo {previewData.variantCount} biến thể
                       </span>
                     )}
@@ -3312,14 +4543,14 @@ export function ProductsClient({
                 {/* General Info Grid */}
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                   <div>
-                    <label className="block text-xs font-bold text-slate-700 dark:text-neutral-200 uppercase tracking-wider mb-1">
+                    <label className="block text-xs font-bold text-slate-700 dark:text-[#E0E0E0] uppercase tracking-wider mb-1">
                       Tên sản phẩm *
                     </label>
                     <Input
                       value={name}
                       onChange={(e) => setName(e.target.value)}
                       placeholder="Ví dụ: Áo thun Polo Nam"
-                      className="h-10 text-sm dark:bg-[#202024] dark:border-neutral-700/80 dark:text-white"
+                      className="h-10 text-sm dark:bg-[#2D2D30] dark:border-[#3C3C3C] dark:text-white dark:placeholder:text-[#9D9D9D]"
                       required
                     />
                   </div>
@@ -3327,7 +4558,7 @@ export function ProductsClient({
                   {/* Brand Field */}
                   <div>
                     <div className="flex items-center justify-between mb-1">
-                      <label className="block text-xs font-bold text-slate-700 dark:text-neutral-200 uppercase tracking-wider">
+                      <label className="block text-xs font-bold text-slate-700 dark:text-[#E0E0E0] uppercase tracking-wider">
                         Thương hiệu
                       </label>
                       <button
@@ -3336,7 +4567,7 @@ export function ProductsClient({
                           if (brandMode === "SELECT") setBrandMode("ADD");
                           else setBrandMode("SELECT");
                         }}
-                        className="text-xs text-indigo-600 dark:text-indigo-400 font-bold hover:underline"
+                        className="text-xs text-slate-900 dark:text-white font-bold hover:underline"
                       >
                         {brandMode === "SELECT" ? "+ Thêm" : "Hủy"}
                       </button>
@@ -3347,26 +4578,26 @@ export function ProductsClient({
                         <button
                           type="button"
                           onClick={() => setOpenBrandDropdown(!openBrandDropdown)}
-                          className="w-full h-10 px-3 rounded-lg border border-slate-300 dark:border-neutral-700 bg-white dark:bg-[#202024] text-sm font-medium flex items-center justify-between shadow-sm hover:border-slate-400 focus:ring-2 focus:ring-indigo-500 text-left"
+                          className="w-full h-10 px-3 rounded-lg border border-slate-300 dark:border-[#3C3C3C] bg-white dark:bg-[#2D2D30] text-sm font-medium flex items-center justify-between shadow-sm hover:border-slate-400 dark:hover:border-[#555555] focus:ring-2 focus:ring-slate-400 dark:focus:ring-white/20 text-left"
                         >
-                          <span className={brandName ? "text-slate-900 dark:text-white font-semibold truncate pr-2" : "text-slate-400 dark:text-neutral-400"}>
+                          <span className={brandName ? "text-slate-900 dark:text-white font-semibold truncate pr-2" : "text-slate-400 dark:text-[#9D9D9D]"}>
                             {brandName || "-- Chọn thương hiệu --"}
                           </span>
-                          <ChevronDown className="h-4 w-4 text-slate-400 dark:text-neutral-400 shrink-0" />
+                          <ChevronDown className="h-4 w-4 text-slate-400 dark:text-[#9D9D9D] shrink-0" />
                         </button>
 
                         {openBrandDropdown && (
                           <>
                             <div className="fixed inset-0 z-20" onClick={() => setOpenBrandDropdown(false)} />
-                            <div className="absolute left-0 right-0 top-full mt-1 max-h-60 overflow-y-auto rounded-xl border border-slate-200 dark:border-neutral-700 bg-white dark:bg-[#1C1C20] shadow-xl py-1 z-30 divide-y divide-slate-50 dark:divide-neutral-800">
+                            <div className="absolute left-0 right-0 top-full mt-1 max-h-60 overflow-y-auto rounded-xl border border-slate-200 dark:border-[#3C3C3C] bg-white dark:bg-[#252526] shadow-xl py-1 z-30 divide-y divide-slate-50 dark:divide-[#333333]">
                               {brandsList.length === 0 ? (
-                                <div className="px-3 py-2 text-xs text-slate-400 dark:text-neutral-400 italic">Chưa có thương hiệu nào</div>
+                                <div className="px-3 py-2 text-xs text-slate-400 dark:text-[#9D9D9D] italic">Chưa có thương hiệu nào</div>
                               ) : (
                                 brandsList.map((b) => (
                                   <div
                                     key={b}
-                                    className={`group flex items-center justify-between px-3 py-2 text-sm cursor-pointer hover:bg-indigo-50 dark:hover:bg-white/5 transition-colors ${
-                                      brandName === b ? "bg-indigo-50/70 dark:bg-white/10 font-bold text-indigo-900 dark:text-indigo-300" : "text-slate-700 dark:text-neutral-200"
+                                    className={`group flex items-center justify-between px-3 py-2 text-sm cursor-pointer hover:bg-slate-100 dark:hover:bg-[#2D2D30] transition-colors ${
+                                      brandName === b ? "bg-slate-100 dark:bg-[#333333] font-bold text-slate-900 dark:text-white" : "text-slate-700 dark:text-[#E0E0E0]"
                                     }`}
                                     onClick={() => {
                                       setBrandName(b);
@@ -3374,7 +4605,7 @@ export function ProductsClient({
                                     }}
                                   >
                                     <span className="flex items-center gap-2 truncate pr-2">
-                                      {brandName === b && <Check className="h-4 w-4 text-indigo-600 dark:text-indigo-400 shrink-0" />}
+                                      {brandName === b && <Check className="h-4 w-4 text-slate-900 dark:text-white shrink-0" />}
                                       <span>{b}</span>
                                     </span>
                                     <div
@@ -3390,7 +4621,7 @@ export function ProductsClient({
                                           setBrandMode("EDIT");
                                           setOpenBrandDropdown(false);
                                         }}
-                                        className="p-1 text-slate-400 hover:text-indigo-600 dark:hover:text-indigo-400 hover:bg-indigo-100/60 dark:hover:bg-neutral-800 rounded"
+                                        className="p-1 text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-200 dark:hover:bg-[#3C3C3C] rounded"
                                         title="Sửa thương hiệu này"
                                       >
                                         <Pencil className="h-3.5 w-3.5" />
@@ -3425,7 +4656,7 @@ export function ProductsClient({
                           value={brandName}
                           onChange={(e) => setBrandName(e.target.value)}
                           placeholder="Tên thương hiệu mới..."
-                          className="h-10 text-sm flex-1 dark:bg-[#202024] dark:border-neutral-700/80 dark:text-white"
+                          className="h-10 text-sm flex-1 dark:bg-[#2D2D30] dark:border-[#3C3C3C] dark:text-white dark:placeholder:text-[#9D9D9D]"
                         />
                         <Button
                           type="button"
@@ -3436,7 +4667,7 @@ export function ProductsClient({
                             }
                             setBrandMode("SELECT");
                           }}
-                          className="h-10 text-xs px-3 bg-indigo-600 text-white font-bold"
+                          className="h-10 text-xs px-3 bg-slate-900 hover:bg-slate-800 text-white dark:bg-white dark:text-black dark:hover:bg-neutral-200 font-bold"
                         >
                           Lưu
                         </Button>
@@ -3449,7 +4680,7 @@ export function ProductsClient({
                           value={modalBrandEditName}
                           onChange={(e) => setModalBrandEditName(e.target.value)}
                           placeholder="Sửa tên thương hiệu..."
-                          className="h-10 text-sm flex-1 dark:bg-[#202024] dark:border-neutral-700/80 dark:text-white"
+                          className="h-10 text-sm flex-1 dark:bg-[#2D2D30] dark:border-[#3C3C3C] dark:text-white dark:placeholder:text-[#9D9D9D]"
                         />
                         <Button
                           type="button"
@@ -3471,12 +4702,257 @@ export function ProductsClient({
                   </div>
                 </div>
 
+                {/* Collection / Season Field */}
+                <div className="border-t border-slate-100 dark:border-[#333333] pt-4">
+                  <div className="flex items-center justify-between mb-1">
+                    <label className="block text-xs font-bold text-slate-700 dark:text-[#E0E0E0] uppercase tracking-wider flex items-center gap-1.5">
+                      <Tag className="h-3.5 w-3.5 text-slate-700 dark:text-[#CCCCCC]" />
+                      Bộ sưu tập / Mùa vụ
+                    </label>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (collectionMode === "SELECT") {
+                          const existingCodes = collections.map((c) => c.code);
+                          const initialCode = generateCollectionCode(existingCodes, name.trim().charAt(0));
+                          setCustomCollectionCode(initialCode);
+                          setCollectionName("");
+                          setCollectionCode(initialCode);
+                          setCollectionMode("ADD");
+                        } else {
+                          setCollectionMode("SELECT");
+                        }
+                      }}
+                      className="text-xs text-slate-900 dark:text-white font-bold hover:underline"
+                    >
+                      {collectionMode === "SELECT" ? "+ Thêm mới BST" : "Hủy"}
+                    </button>
+                  </div>
+
+                  {collectionMode === "SELECT" && (
+                    <div className="relative">
+                      <button
+                        type="button"
+                        onClick={() => setOpenCollectionDropdown(!openCollectionDropdown)}
+                        className="w-full h-10 px-3 rounded-lg border border-slate-300 dark:border-[#3C3C3C] bg-white dark:bg-[#2D2D30] text-sm font-medium flex items-center justify-between shadow-sm hover:border-slate-400 dark:hover:border-[#555555] focus:ring-2 focus:ring-slate-400 dark:focus:ring-white/20 text-left"
+                      >
+                        <span className={collectionName ? "text-slate-900 dark:text-white font-semibold flex items-center gap-2 truncate pr-2" : "text-slate-400 dark:text-[#9D9D9D]"}>
+                          {collectionName ? (
+                            <>
+                              <span className="font-mono text-slate-900 dark:text-white font-bold">[{collectionCode}]</span>
+                              <span>{collectionName}</span>
+                            </>
+                          ) : (
+                            "-- Không chọn bộ sưu tập --"
+                          )}
+                        </span>
+                        <ChevronDown className="h-4 w-4 text-slate-400 dark:text-[#9D9D9D] shrink-0" />
+                      </button>
+
+                      {openCollectionDropdown && (
+                        <>
+                          <div className="fixed inset-0 z-20" onClick={() => setOpenCollectionDropdown(false)} />
+                          <div className="absolute left-0 right-0 top-full mt-1 max-h-60 overflow-y-auto rounded-xl border border-slate-200 dark:border-[#3C3C3C] bg-white dark:bg-[#252526] shadow-xl py-1 z-30 divide-y divide-slate-50 dark:divide-[#333333]">
+                            <div
+                              className={`px-3 py-2 text-sm cursor-pointer hover:bg-slate-100 dark:hover:bg-[#2D2D30] transition-colors ${
+                                !collectionId ? "bg-slate-100 dark:bg-[#333333] font-bold text-slate-900 dark:text-white" : "text-slate-500 dark:text-[#9D9D9D] italic"
+                              }`}
+                              onClick={() => {
+                                setCollectionId("");
+                                setCollectionName("");
+                                setCollectionCode("");
+                                setOpenCollectionDropdown(false);
+                              }}
+                            >
+                              -- Không chọn bộ sưu tập --
+                            </div>
+                            {collections.length === 0 ? (
+                              <div className="px-3 py-2 text-xs text-slate-400 dark:text-[#9D9D9D] italic">Chưa có bộ sưu tập nào. Nhấn "+ Thêm mới BST" ở trên để tạo.</div>
+                            ) : (
+                              collections.map((col) => (
+                                <div
+                                  key={col.id}
+                                  className={`group flex items-center justify-between px-3 py-2 text-sm cursor-pointer hover:bg-slate-100 dark:hover:bg-[#2D2D30] transition-colors ${
+                                    collectionId === col.id ? "bg-slate-100 dark:bg-[#333333] font-bold text-slate-900 dark:text-white" : "text-slate-700 dark:text-[#E0E0E0]"
+                                  }`}
+                                  onClick={() => {
+                                    setCollectionId(col.id);
+                                    setCollectionName(col.name);
+                                    setCollectionCode(col.code);
+                                    setOpenCollectionDropdown(false);
+                                  }}
+                                >
+                                  <span className="flex items-center gap-2 truncate pr-2">
+                                    {collectionId === col.id && <Check className="h-4 w-4 text-slate-900 dark:text-white shrink-0" />}
+                                    <span className="font-mono font-bold text-slate-900 dark:text-white">[{col.code}]</span>
+                                    <span>{col.name}</span>
+                                    {col._count && (
+                                      <span className="text-xs text-slate-400 dark:text-[#9D9D9D] font-normal">({col._count.products} SP)</span>
+                                    )}
+                                  </span>
+                                  <div
+                                    className="flex items-center gap-1 opacity-0 group-hover:opacity-100 transition-opacity shrink-0"
+                                    onClick={(e) => e.stopPropagation()}
+                                  >
+                                    <button
+                                      type="button"
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        setEditingCollectionItem(col);
+                                        setEditCollectionName(col.name);
+                                        setEditCollectionCode(col.code);
+                                        setCollectionMode("EDIT");
+                                        setOpenCollectionDropdown(false);
+                                      }}
+                                      className="p-1 text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-200 dark:hover:bg-[#3C3C3C] rounded"
+                                      title="Sửa bộ sưu tập này"
+                                    >
+                                      <Pencil className="h-3.5 w-3.5" />
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        handleDeleteCollection(col);
+                                      }}
+                                      className="p-1 text-slate-400 hover:text-rose-600 dark:hover:text-rose-400 hover:bg-rose-100/60 dark:hover:bg-rose-950/40 rounded"
+                                      title="Xóa bộ sưu tập này"
+                                    >
+                                      <Trash2 className="h-3.5 w-3.5" />
+                                    </button>
+                                  </div>
+                                </div>
+                              ))
+                            )}
+                          </div>
+                        </>
+                      )}
+                    </div>
+                  )}
+
+                  {collectionMode === "ADD" && (
+                    <div className="space-y-2 p-3 rounded-xl bg-slate-50 dark:bg-[#1E1E1E] border border-slate-200 dark:border-[#3C3C3C]">
+                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                        <div className="sm:col-span-2">
+                          <label className="block text-[11px] font-semibold text-slate-600 dark:text-[#CCCCCC] mb-1">Tên bộ sưu tập *</label>
+                          <Input
+                            value={collectionName}
+                            onChange={(e) => {
+                              setCollectionName(e.target.value);
+                              if (!customCollectionCode) {
+                                handleRerollCollectionCode(e.target.value.charAt(0));
+                              }
+                            }}
+                            placeholder="Ví dụ: Thu Đông 2026, Summer Vibes..."
+                            className="h-9 text-sm dark:bg-[#2D2D30] dark:border-[#3C3C3C] dark:text-white dark:placeholder:text-[#9D9D9D]"
+                            autoFocus
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[11px] font-semibold text-slate-600 dark:text-[#CCCCCC] mb-1 flex items-center justify-between">
+                            <span>Mã định danh</span>
+                            <button
+                              type="button"
+                              onClick={() => handleRerollCollectionCode(collectionName.trim().charAt(0))}
+                              className="text-slate-900 dark:text-white hover:underline flex items-center gap-0.5 text-[10px] font-semibold"
+                              title="Sinh ngẫu nhiên mã khác"
+                            >
+                              <RotateCcw className="h-2.5 w-2.5" /> Đổi mã
+                            </button>
+                          </label>
+                          <Input
+                            value={customCollectionCode}
+                            onChange={(e) => setCustomCollectionCode(e.target.value.toUpperCase())}
+                            placeholder="/A01"
+                            maxLength={4}
+                            className="h-9 text-sm font-mono font-bold text-slate-900 dark:text-white dark:bg-[#2D2D30] dark:border-[#3C3C3C]"
+                          />
+                        </div>
+                      </div>
+                      <div className="flex items-center justify-between pt-1">
+                        <p className="text-[11px] text-slate-400 dark:text-[#9D9D9D] italic">
+                          💡 Gõ <span className="font-mono text-slate-900 dark:text-white font-bold">/</span> hoặc mã vào ô tìm kiếm để lọc nhanh toàn bộ sản phẩm thuộc BST này.
+                        </p>
+                        <div className="flex items-center gap-2">
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="ghost"
+                            onClick={() => setCollectionMode("SELECT")}
+                            className="h-8 text-xs text-slate-500 dark:text-[#9D9D9D] hover:dark:text-white"
+                          >
+                            Hủy
+                          </Button>
+                          <Button
+                            type="button"
+                            size="sm"
+                            disabled={isCollectionSubmitting}
+                            onClick={handleCreateCollection}
+                            className="h-8 text-xs px-3 bg-slate-900 hover:bg-slate-800 text-white dark:bg-white dark:text-black dark:hover:bg-neutral-200 font-bold"
+                          >
+                            {isCollectionSubmitting ? "Đang lưu..." : "Lưu BST"}
+                          </Button>
+                        </div>
+                      </div>
+                    </div>
+                  )}
+
+                  {collectionMode === "EDIT" && editingCollectionItem && (
+                    <div className="space-y-2 p-3 rounded-xl bg-amber-50/50 dark:bg-amber-950/20 border border-amber-200 dark:border-amber-800/50">
+                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                        <div className="sm:col-span-2">
+                          <label className="block text-[11px] font-semibold text-slate-600 dark:text-[#CCCCCC] mb-1">Sửa tên bộ sưu tập</label>
+                          <Input
+                            value={editCollectionName}
+                            onChange={(e) => setEditCollectionName(e.target.value)}
+                            placeholder="Tên bộ sưu tập..."
+                            className="h-9 text-sm dark:bg-[#2D2D30] dark:border-[#3C3C3C] dark:text-white dark:placeholder:text-[#9D9D9D]"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[11px] font-semibold text-slate-600 dark:text-[#CCCCCC] mb-1">Mã định danh</label>
+                          <Input
+                            value={editCollectionCode}
+                            onChange={(e) => setEditCollectionCode(e.target.value.toUpperCase())}
+                            placeholder="/A01"
+                            maxLength={4}
+                            className="h-9 text-sm font-mono font-bold text-amber-600 dark:text-amber-400 dark:bg-[#2D2D30] dark:border-[#3C3C3C]"
+                          />
+                        </div>
+                      </div>
+                      <div className="flex items-center justify-end gap-2 pt-1">
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="ghost"
+                          onClick={() => {
+                            setEditingCollectionItem(null);
+                            setCollectionMode("SELECT");
+                          }}
+                          className="h-8 text-xs text-slate-500 dark:text-[#9D9D9D] hover:dark:text-white"
+                        >
+                          Hủy
+                        </Button>
+                        <Button
+                          type="button"
+                          size="sm"
+                          disabled={isCollectionSubmitting}
+                          onClick={handleUpdateCollection}
+                          className="h-8 text-xs px-3 bg-amber-600 text-white font-bold hover:bg-amber-700"
+                        >
+                          {isCollectionSubmitting ? "Đang lưu..." : "Cập nhật BST"}
+                        </Button>
+                      </div>
+                    </div>
+                  )}
+                </div>
+
                 {/* Category & Material Grid */}
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                   {/* Category */}
                   <div>
                     <div className="flex items-center justify-between mb-1">
-                      <label className="block text-xs font-bold text-slate-700 dark:text-neutral-200 uppercase tracking-wider">
+                      <label className="block text-xs font-bold text-slate-700 dark:text-[#E0E0E0] uppercase tracking-wider">
                         Chủng loại sản phẩm *
                       </label>
                       <button
@@ -3489,7 +4965,7 @@ export function ProductsClient({
                             setCatMode("SELECT");
                           }
                         }}
-                        className="text-xs text-indigo-600 dark:text-indigo-400 font-bold hover:underline"
+                        className="text-xs text-slate-900 dark:text-white font-bold hover:underline"
                       >
                         {catMode === "SELECT" ? "+ Thêm mới" : "Hủy"}
                       </button>
@@ -3500,25 +4976,25 @@ export function ProductsClient({
                         <button
                           type="button"
                           onClick={() => setOpenCatDropdown(!openCatDropdown)}
-                          className="w-full h-10 px-3 rounded-lg border border-slate-300 dark:border-neutral-700 bg-white dark:bg-[#202024] text-sm font-medium flex items-center justify-between shadow-sm hover:border-slate-400 focus:ring-2 focus:ring-indigo-500 text-left"
+                          className="w-full h-10 px-3 rounded-lg border border-slate-300 dark:border-[#3C3C3C] bg-white dark:bg-[#2D2D30] text-sm font-medium flex items-center justify-between shadow-sm hover:border-slate-400 dark:hover:border-[#555555] focus:ring-2 focus:ring-slate-400 dark:focus:ring-white/20 text-left"
                         >
-                          <span className={categoryName ? "text-slate-900 dark:text-white font-semibold truncate pr-2" : "text-slate-400 dark:text-neutral-400"}>
+                          <span className={categoryName ? "text-slate-900 dark:text-white font-semibold truncate pr-2" : "text-slate-400 dark:text-[#9D9D9D]"}>
                             {categoryName
                               ? `${categoryName} (Mã: ${categoriesList.find((c) => c.name === categoryName)?.letter || customCatLetter})`
                               : "-- Chọn chủng loại --"}
                           </span>
-                          <ChevronDown className="h-4 w-4 text-slate-400 dark:text-neutral-400 shrink-0" />
+                          <ChevronDown className="h-4 w-4 text-slate-400 dark:text-[#9D9D9D] shrink-0" />
                         </button>
 
                         {openCatDropdown && (
                           <>
                             <div className="fixed inset-0 z-20" onClick={() => setOpenCatDropdown(false)} />
-                            <div className="absolute left-0 right-0 top-full mt-1 max-h-60 overflow-y-auto rounded-xl border border-slate-200 dark:border-neutral-700 bg-white dark:bg-[#1C1C20] shadow-xl py-1 z-30 divide-y divide-slate-50 dark:divide-neutral-800">
+                            <div className="absolute left-0 right-0 top-full mt-1 max-h-60 overflow-y-auto rounded-xl border border-slate-200 dark:border-[#3C3C3C] bg-white dark:bg-[#252526] shadow-xl py-1 z-30 divide-y divide-slate-50 dark:divide-[#333333]">
                               {categoriesList.map((c) => (
                                 <div
                                   key={c.name}
-                                  className={`group flex items-center justify-between px-3 py-2 text-sm cursor-pointer hover:bg-indigo-50 dark:hover:bg-white/5 transition-colors ${
-                                    categoryName === c.name ? "bg-indigo-50/70 dark:bg-white/10 font-bold text-indigo-900 dark:text-indigo-300" : "text-slate-700 dark:text-neutral-200"
+                                  className={`group flex items-center justify-between px-3 py-2 text-sm cursor-pointer hover:bg-slate-100 dark:hover:bg-[#2D2D30] transition-colors ${
+                                    categoryName === c.name ? "bg-slate-100 dark:bg-[#333333] font-bold text-slate-900 dark:text-white" : "text-slate-700 dark:text-[#E0E0E0]"
                                   }`}
                                   onClick={() => {
                                     setCategoryName(c.name);
@@ -3527,9 +5003,9 @@ export function ProductsClient({
                                   }}
                                 >
                                   <span className="flex items-center gap-2 truncate pr-2">
-                                    {categoryName === c.name && <Check className="h-4 w-4 text-indigo-600 dark:text-indigo-400 shrink-0" />}
+                                    {categoryName === c.name && <Check className="h-4 w-4 text-slate-900 dark:text-white shrink-0" />}
                                     <span>
-                                      {c.name} <span className="text-xs text-slate-400 dark:text-neutral-400 font-mono">(Mã: {c.letter})</span>
+                                      {c.name} <span className="text-xs text-slate-400 dark:text-[#9D9D9D] font-mono">(Mã: {c.letter})</span>
                                     </span>
                                   </span>
                                   <div
@@ -3546,7 +5022,7 @@ export function ProductsClient({
                                         setCatMode("EDIT");
                                         setOpenCatDropdown(false);
                                       }}
-                                      className="p-1 text-slate-400 hover:text-indigo-600 dark:hover:text-indigo-400 hover:bg-indigo-100/60 dark:hover:bg-neutral-800 rounded"
+                                      className="p-1 text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-200 dark:hover:bg-[#3C3C3C] rounded"
                                       title="Sửa chủng loại này"
                                     >
                                       <Pencil className="h-3.5 w-3.5" />
@@ -3588,7 +5064,7 @@ export function ProductsClient({
                           value={categoryName}
                           onChange={(e) => setCategoryName(e.target.value)}
                           placeholder="Tên chủng loại mới..."
-                          className="h-9 text-sm dark:bg-[#202024] dark:border-neutral-700/80 dark:text-white"
+                          className="h-9 text-sm dark:bg-[#2D2D30] dark:border-[#3C3C3C] dark:text-white dark:placeholder:text-[#9D9D9D]"
                           required
                         />
                         <div className="flex items-center gap-1.5">
@@ -3597,7 +5073,7 @@ export function ProductsClient({
                             onChange={(e) => setCustomCatLetter(e.target.value.toUpperCase().slice(0, 1))}
                             placeholder="Mã (1 chữ cái)"
                             maxLength={1}
-                            className="h-9 w-24 text-center font-mono font-bold uppercase text-sm dark:bg-[#202024] dark:border-neutral-700/80 dark:text-white"
+                            className="h-9 w-24 text-center font-mono font-bold uppercase text-sm dark:bg-[#2D2D30] dark:border-[#3C3C3C] dark:text-white"
                             required
                           />
                           <Button
@@ -3612,7 +5088,7 @@ export function ProductsClient({
                               }
                               setCatMode("SELECT");
                             }}
-                            className="h-9 text-xs px-3 bg-indigo-600 text-white font-bold ml-auto"
+                            className="h-9 text-xs px-3 bg-slate-900 hover:bg-slate-800 text-white dark:bg-white dark:text-black dark:hover:bg-neutral-200 font-bold ml-auto"
                           >
                             Thêm
                           </Button>
@@ -3626,7 +5102,7 @@ export function ProductsClient({
                           value={editCatName}
                           onChange={(e) => setEditCatName(e.target.value)}
                           placeholder="Tên chủng loại..."
-                          className="h-9 text-sm dark:bg-[#202024] dark:border-neutral-700/80 dark:text-white"
+                          className="h-9 text-sm dark:bg-[#2D2D30] dark:border-[#3C3C3C] dark:text-white dark:placeholder:text-[#9D9D9D]"
                           required
                         />
                         <div className="flex items-center gap-1.5">
@@ -3635,7 +5111,7 @@ export function ProductsClient({
                             onChange={(e) => setEditCatLetter(e.target.value.toUpperCase().slice(0, 1))}
                             placeholder="Mã (1 chữ cái)"
                             maxLength={1}
-                            className="h-9 w-24 text-center font-mono font-bold uppercase text-sm dark:bg-[#202024] dark:border-neutral-700/80 dark:text-white"
+                            className="h-9 w-24 text-center font-mono font-bold uppercase text-sm dark:bg-[#2D2D30] dark:border-[#3C3C3C] dark:text-white"
                             required
                           />
                           <Button
@@ -3666,7 +5142,7 @@ export function ProductsClient({
                   {/* Material / Raw Ingredient */}
                   <div>
                     <div className="flex items-center justify-between mb-1">
-                      <label className="block text-xs font-bold text-slate-700 dark:text-neutral-200 uppercase tracking-wider">
+                      <label className="block text-xs font-bold text-slate-700 dark:text-[#E0E0E0] uppercase tracking-wider">
                         Chất liệu / Nguyên liệu *
                       </label>
                       <button
@@ -3679,7 +5155,7 @@ export function ProductsClient({
                             setMatMode("SELECT");
                           }
                         }}
-                        className="text-xs text-indigo-600 dark:text-indigo-400 font-bold hover:underline"
+                        className="text-xs text-slate-900 dark:text-white font-bold hover:underline"
                       >
                         {matMode === "SELECT" ? "+ Thêm mới" : "Hủy"}
                       </button>
@@ -3690,25 +5166,25 @@ export function ProductsClient({
                         <button
                           type="button"
                           onClick={() => setOpenMatDropdown(!openMatDropdown)}
-                          className="w-full h-10 px-3 rounded-lg border border-slate-300 dark:border-neutral-700 bg-white dark:bg-[#202024] text-sm font-medium flex items-center justify-between shadow-sm hover:border-slate-400 focus:ring-2 focus:ring-indigo-500 text-left"
+                          className="w-full h-10 px-3 rounded-lg border border-slate-300 dark:border-[#3C3C3C] bg-white dark:bg-[#2D2D30] text-sm font-medium flex items-center justify-between shadow-sm hover:border-slate-400 dark:hover:border-[#555555] focus:ring-2 focus:ring-slate-400 dark:focus:ring-white/20 text-left"
                         >
-                          <span className={subcategoryName ? "text-slate-900 dark:text-white font-semibold truncate pr-2" : "text-slate-400 dark:text-neutral-400"}>
+                          <span className={subcategoryName ? "text-slate-900 dark:text-white font-semibold truncate pr-2" : "text-slate-400 dark:text-[#9D9D9D]"}>
                             {subcategoryName
                               ? `${subcategoryName} (Mã: ${materialsList.find((m) => m.name === subcategoryName)?.letter || customMatLetter})`
                               : "-- Chọn chất liệu --"}
                           </span>
-                          <ChevronDown className="h-4 w-4 text-slate-400 dark:text-neutral-400 shrink-0" />
+                          <ChevronDown className="h-4 w-4 text-slate-400 dark:text-[#9D9D9D] shrink-0" />
                         </button>
 
                         {openMatDropdown && (
                           <>
                             <div className="fixed inset-0 z-20" onClick={() => setOpenMatDropdown(false)} />
-                            <div className="absolute left-0 right-0 top-full mt-1 max-h-60 overflow-y-auto rounded-xl border border-slate-200 dark:border-neutral-700 bg-white dark:bg-[#1C1C20] shadow-xl py-1 z-30 divide-y divide-slate-50 dark:divide-neutral-800">
+                            <div className="absolute left-0 right-0 top-full mt-1 max-h-60 overflow-y-auto rounded-xl border border-slate-200 dark:border-[#3C3C3C] bg-white dark:bg-[#252526] shadow-xl py-1 z-30 divide-y divide-slate-50 dark:divide-[#333333]">
                               {materialsList.map((m) => (
                                 <div
                                   key={m.name}
-                                  className={`group flex items-center justify-between px-3 py-2 text-sm cursor-pointer hover:bg-indigo-50 dark:hover:bg-white/5 transition-colors ${
-                                    subcategoryName === m.name ? "bg-indigo-50/70 dark:bg-white/10 font-bold text-indigo-900 dark:text-indigo-300" : "text-slate-700 dark:text-neutral-200"
+                                  className={`group flex items-center justify-between px-3 py-2 text-sm cursor-pointer hover:bg-slate-100 dark:hover:bg-[#2D2D30] transition-colors ${
+                                    subcategoryName === m.name ? "bg-slate-100 dark:bg-[#333333] font-bold text-slate-900 dark:text-white" : "text-slate-700 dark:text-[#E0E0E0]"
                                   }`}
                                   onClick={() => {
                                     setSubcategoryName(m.name);
@@ -3717,9 +5193,9 @@ export function ProductsClient({
                                   }}
                                 >
                                   <span className="flex items-center gap-2 truncate pr-2">
-                                    {subcategoryName === m.name && <Check className="h-4 w-4 text-indigo-600 dark:text-indigo-400 shrink-0" />}
+                                    {subcategoryName === m.name && <Check className="h-4 w-4 text-slate-900 dark:text-white shrink-0" />}
                                     <span>
-                                      {m.name} <span className="text-xs text-slate-400 dark:text-neutral-400 font-mono">(Mã: {m.letter})</span>
+                                      {m.name} <span className="text-xs text-slate-400 dark:text-[#9D9D9D] font-mono">(Mã: {m.letter})</span>
                                     </span>
                                   </span>
                                   <div
@@ -3736,7 +5212,7 @@ export function ProductsClient({
                                         setMatMode("EDIT");
                                         setOpenMatDropdown(false);
                                       }}
-                                      className="p-1 text-slate-400 hover:text-indigo-600 dark:hover:text-indigo-400 hover:bg-indigo-100/60 dark:hover:bg-neutral-800 rounded"
+                                      className="p-1 text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-200 dark:hover:bg-[#3C3C3C] rounded"
                                       title="Sửa chất liệu này"
                                     >
                                       <Pencil className="h-3.5 w-3.5" />
@@ -3778,7 +5254,7 @@ export function ProductsClient({
                           value={subcategoryName}
                           onChange={(e) => setSubcategoryName(e.target.value)}
                           placeholder="Tên chất liệu / nguyên liệu mới..."
-                          className="h-9 text-sm dark:bg-[#202024] dark:border-neutral-700/80 dark:text-white"
+                          className="h-9 text-sm dark:bg-[#2D2D30] dark:border-[#3C3C3C] dark:text-white dark:placeholder:text-[#9D9D9D]"
                           required
                         />
                         <div className="flex items-center gap-1.5">
@@ -3787,7 +5263,7 @@ export function ProductsClient({
                             onChange={(e) => setCustomMatLetter(e.target.value.toUpperCase().slice(0, 1))}
                             placeholder="Mã (1 chữ cái)"
                             maxLength={1}
-                            className="h-9 w-24 text-center font-mono font-bold uppercase text-sm dark:bg-[#202024] dark:border-neutral-700/80 dark:text-white"
+                            className="h-9 w-24 text-center font-mono font-bold uppercase text-sm dark:bg-[#2D2D30] dark:border-[#3C3C3C] dark:text-white"
                             required
                           />
                           <Button
@@ -3802,7 +5278,7 @@ export function ProductsClient({
                               }
                               setMatMode("SELECT");
                             }}
-                            className="h-9 text-xs px-3 bg-indigo-600 text-white font-bold ml-auto"
+                            className="h-9 text-xs px-3 bg-slate-900 hover:bg-slate-800 text-white dark:bg-white dark:text-black dark:hover:bg-neutral-200 font-bold ml-auto"
                           >
                             Thêm
                           </Button>
@@ -3816,7 +5292,7 @@ export function ProductsClient({
                           value={editMatName}
                           onChange={(e) => setEditMatName(e.target.value)}
                           placeholder="Tên chất liệu / nguyên liệu..."
-                          className="h-9 text-sm dark:bg-[#202024] dark:border-neutral-700/80 dark:text-white"
+                          className="h-9 text-sm dark:bg-[#2D2D30] dark:border-[#3C3C3C] dark:text-white dark:placeholder:text-[#9D9D9D]"
                           required
                         />
                         <div className="flex items-center gap-1.5">
@@ -3825,7 +5301,7 @@ export function ProductsClient({
                             onChange={(e) => setEditMatLetter(e.target.value.toUpperCase().slice(0, 1))}
                             placeholder="Mã (1 chữ cái)"
                             maxLength={1}
-                            className="h-9 w-24 text-center font-mono font-bold uppercase text-sm dark:bg-[#202024] dark:border-neutral-700/80 dark:text-white"
+                            className="h-9 w-24 text-center font-mono font-bold uppercase text-sm dark:bg-[#2D2D30] dark:border-[#3C3C3C] dark:text-white"
                             required
                           />
                           <Button
@@ -3854,201 +5330,288 @@ export function ProductsClient({
                   </div>
                 </div>
 
-                {/* Selling Price */}
-                <div>
-                  <label className="block text-xs font-bold text-slate-700 dark:text-neutral-200 uppercase tracking-wider mb-1">
-                    Giá bán dự kiến (VNĐ) *
-                  </label>
-                  <Input
-                    type="number"
-                    value={sellingPrice}
-                    onChange={(e) => setSellingPrice(e.target.value)}
-                    placeholder="Ví dụ: 350000"
-                    className="h-10 text-sm font-medium dark:bg-[#202024] dark:border-neutral-700/80 dark:text-white font-mono"
-                    required
-                  />
+                {/* Thiết lập Giá Vốn & Giá Bán (Tự nhập hoặc Để hệ thống tự tính từ NSX) */}
+                <div className="space-y-3 p-3.5 rounded-xl bg-slate-50 dark:bg-[#202024] border border-slate-200 dark:border-[#3C3C3C]">
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                    <label className="text-xs font-bold text-slate-800 dark:text-[#E0E0E0] uppercase tracking-wider flex items-center gap-1.5">
+                      <Coins className="h-4 w-4 text-amber-500" /> Thiết lập giá sản phẩm
+                    </label>
+                    <div className="inline-flex rounded-lg p-0.5 bg-slate-200 dark:bg-[#2D2D30] text-xs font-semibold">
+                      <button
+                        type="button"
+                        onClick={() => setAddPricingMode("MANUAL")}
+                        className={cn(
+                          "px-2.5 py-1 rounded-md transition-all flex items-center gap-1.5",
+                          addPricingMode === "MANUAL"
+                            ? "bg-white dark:bg-[#1E1E1E] text-slate-900 dark:text-white shadow-xs font-bold"
+                            : "text-slate-600 dark:text-[#9D9D9D] hover:text-slate-900 dark:hover:text-white"
+                        )}
+                      >
+                        <Pencil className="h-3 w-3" /> Tự nhập giá ngay
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setAddPricingMode("AUTO_FROM_PO");
+                          setCostPrice("0");
+                          setSellingPrice("0");
+                        }}
+                        className={cn(
+                          "px-2.5 py-1 rounded-md transition-all flex items-center gap-1.5",
+                          addPricingMode === "AUTO_FROM_PO"
+                            ? "bg-amber-500 text-slate-950 shadow-xs font-bold"
+                            : "text-slate-600 dark:text-[#9D9D9D] hover:text-slate-900 dark:hover:text-white"
+                        )}
+                      >
+                        <Sparkles className="h-3 w-3" /> Tự động tính từ đơn NSX
+                      </button>
+                    </div>
+                  </div>
+
+                  {addPricingMode === "MANUAL" ? (
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-1">
+                      <div>
+                        <label className="block text-xs font-bold text-slate-700 dark:text-[#E0E0E0] uppercase tracking-wider mb-1">
+                          Giá vốn cơ sở (VNĐ)
+                        </label>
+                        <Input
+                          type="number"
+                          value={costPrice}
+                          onChange={(e) => setCostPrice(e.target.value)}
+                          placeholder="0"
+                          className="h-10 text-sm font-medium dark:bg-[#2D2D30] dark:border-[#3C3C3C] dark:text-white dark:placeholder:text-[#9D9D9D] font-mono"
+                        />
+                        <p className="text-[11px] text-slate-500 dark:text-[#9D9D9D] mt-1">
+                          Có thể để 0 nếu chưa xác định giá vốn ban đầu.
+                        </p>
+                      </div>
+
+                      <div>
+                        <label className="block text-xs font-bold text-slate-700 dark:text-[#E0E0E0] uppercase tracking-wider mb-1">
+                          Giá bán dự kiến (VNĐ)
+                        </label>
+                        <Input
+                          type="number"
+                          value={sellingPrice}
+                          onChange={(e) => setSellingPrice(e.target.value)}
+                          placeholder="Ví dụ: 350000"
+                          className="h-10 text-sm font-medium dark:bg-[#2D2D30] dark:border-[#3C3C3C] dark:text-white dark:placeholder:text-[#9D9D9D] font-mono"
+                        />
+                        <p className="text-[11px] text-slate-500 dark:text-[#9D9D9D] mt-1">
+                          Có thể để trống để cập nhật sau.
+                        </p>
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="p-3 rounded-lg bg-amber-500/10 border border-amber-500/20 text-xs text-amber-900 dark:text-amber-200 flex items-start gap-2.5">
+                      <Sparkles className="h-4 w-4 text-amber-500 shrink-0 mt-0.5" />
+                      <div className="space-y-0.5">
+                        <p className="font-bold text-amber-800 dark:text-amber-300">
+                          Chưa định giá - Hệ thống sẽ tự động tính từ đợt nhập NSX đầu tiên
+                        </p>
+                        <p className="text-[11px] text-slate-600 dark:text-[#CCCCCC]">
+                          Bạn không cần nhập giá bây giờ. Khi bạn tạo <strong>Phiếu đặt NSX (nhập hàng)</strong> cho sản phẩm này, hệ thống sẽ tự động tính toán Giá vốn bình quân và đưa ra Giá bán gợi ý tối ưu (kèm chi phí mặt bằng, nhân sự, kho bãi) để bạn 1-click áp dụng tại Tab Sản phẩm.
+                        </p>
+                      </div>
+                    </div>
+                  )}
                 </div>
 
-                {/* Color Selection Section */}
-                <div className="space-y-2 border-t border-slate-100 dark:border-neutral-800 pt-4">
-                  <div className="flex items-center justify-between">
-                    <label className="text-xs font-bold text-slate-800 dark:text-neutral-200 uppercase tracking-wider">
-                      Màu sắc ({selectedColors.length})
-                    </label>
-                    <div className="flex items-center gap-1.5">
-                      <Input
-                        value={customColorInput}
-                        onChange={(e) => setCustomColorInput(e.target.value)}
-                        onKeyDown={(e) => {
-                          if (e.key === "Enter") {
-                            e.preventDefault();
-                            addCustomColor();
-                          }
-                        }}
-                        placeholder="+ Nhập màu..."
-                        className="h-7 text-xs w-32 dark:bg-[#202024] dark:border-neutral-700/80 dark:text-white"
-                      />
+                {/* Dynamic Classification Groups Section (Tối đa 3 nhóm phân loại, không giới hạn lựa chọn con) */}
+                <div className="space-y-4 border-t border-slate-100 dark:border-[#333333] pt-5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <Layers className="h-4 w-4 text-slate-800 dark:text-neutral-200" />
+                      <label className="text-xs font-bold text-slate-800 dark:text-[#E0E0E0] uppercase tracking-wider">
+                        Nhóm phân loại sản phẩm ({classificationGroups.length}/3 nhóm)
+                      </label>
+                    </div>
+
+                    {classificationGroups.length < 3 && (
                       <Button
                         type="button"
                         size="sm"
                         variant="outline"
-                        onClick={addCustomColor}
-                        className="h-7 text-xs px-2 dark:bg-[#242428] dark:border-neutral-700 dark:text-neutral-200"
+                        onClick={handleAddClassificationGroup}
+                        className="h-7 text-xs font-semibold gap-1 dark:bg-[#2D2D30] dark:border-[#3C3C3C] dark:text-[#E0E0E0] hover:bg-slate-100 dark:hover:bg-[#37373D]"
                       >
-                        Thêm
+                        <Plus className="h-3.5 w-3.5 text-emerald-500" />
+                        Thêm nhóm phân loại
                       </Button>
-                    </div>
+                    )}
                   </div>
 
-                  <div className="flex flex-wrap gap-1.5">
-                    {colorChipsList.map((cName) => {
-                      const isSelected = selectedColors.includes(cName);
-                      return (
-                        <div
-                          key={cName}
-                          className={`group relative inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-semibold transition-all border shadow-sm ${
-                            isSelected
-                              ? "bg-slate-900 dark:bg-white text-white dark:text-black border-slate-900 dark:border-white font-bold"
-                              : "bg-slate-50 dark:bg-[#202024] text-slate-700 dark:text-neutral-200 border-slate-200 dark:border-neutral-700 hover:bg-slate-100 dark:hover:bg-neutral-800"
-                          }`}
-                        >
-                          <button
-                            type="button"
-                            onClick={() => {
-                              const next = isSelected
-                                ? selectedColors.filter((x) => x !== cName)
-                                : [...selectedColors, cName];
-                              setSelectedColors(next);
-                              setColorName(next.join(", "));
-                            }}
-                            className="flex items-center gap-1"
-                          >
-                            {isSelected ? `✓ ${cName}` : cName}
-                          </button>
+                  {/* Classification Groups List */}
+                  <div className="space-y-3.5">
+                    {classificationGroups.map((group, groupIdx) => (
+                      <div
+                        key={group.id}
+                        className="p-3.5 rounded-xl border border-slate-200 dark:border-[#3C3C3C] bg-slate-50/60 dark:bg-[#202022] space-y-3"
+                      >
+                        {/* Group Header */}
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex items-center gap-2 flex-1 min-w-[220px]">
+                            <span className="text-[11px] font-bold px-2 py-0.5 rounded bg-slate-200 dark:bg-[#2D2D30] text-slate-700 dark:text-[#E0E0E0] shrink-0 font-mono">
+                              Nhóm {groupIdx + 1}
+                            </span>
+                            <Input
+                              value={group.name}
+                              onChange={(e) => handleUpdateGroupName(group.id, e.target.value)}
+                              placeholder="Tên nhóm (Màu sắc, Size, Chất liệu...)"
+                              className="h-7 text-xs font-semibold max-w-[200px] dark:bg-[#2D2D30] dark:border-[#3C3C3C] dark:text-white"
+                            />
+                            <span className="text-[11px] text-slate-500 dark:text-[#888888]">
+                              ({group.options.length} đã chọn)
+                            </span>
+                          </div>
 
-                          {/* Hover Pencil & Trash2 icons */}
-                          <div className="flex items-center gap-0.5 ml-1 border-l pl-1 border-slate-300 dark:border-neutral-600 opacity-0 group-hover:opacity-100 transition-opacity">
-                            <button
-                              type="button"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                handleEditColorChip(cName);
+                          <div className="flex items-center gap-1.5">
+                            <Input
+                              value={group.inputVal}
+                              onChange={(e) => handleUpdateGroupInputVal(group.id, e.target.value)}
+                              onKeyDown={(e) => {
+                                if (e.key === "Enter") {
+                                  e.preventDefault();
+                                  handleAddChipToGroup(group.id);
+                                }
                               }}
-                              className="p-0.5 text-slate-400 hover:text-slate-700 dark:hover:text-white rounded"
-                              title="Sửa tên màu"
-                            >
-                              <Pencil className="h-3 w-3" />
-                            </button>
-                            <button
+                              placeholder={`+ Nhập ${group.name.toLowerCase() || "phân loại"}...`}
+                              className="h-7 text-xs w-32 dark:bg-[#2D2D30] dark:border-[#3C3C3C] dark:text-white dark:placeholder:text-[#9D9D9D]"
+                            />
+                            <Button
                               type="button"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                handleDeleteColorChip(cName);
-                              }}
-                              className="p-0.5 text-slate-400 hover:text-rose-400 rounded"
-                              title="Xóa màu này khỏi danh sách"
+                              size="sm"
+                              variant="outline"
+                              onClick={() => handleAddChipToGroup(group.id)}
+                              className="h-7 text-xs px-2.5 dark:bg-[#2D2D30] dark:border-[#3C3C3C] dark:text-[#E0E0E0] dark:hover:bg-[#37373D]"
                             >
-                              <Trash2 className="h-3 w-3" />
-                            </button>
+                              Thêm
+                            </Button>
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="ghost"
+                              onClick={() => handleRemoveClassificationGroup(group.id)}
+                              className="h-7 w-7 p-0 text-slate-400 hover:text-rose-500 hover:bg-rose-50 dark:hover:bg-rose-950/40 rounded-lg"
+                              title="Xóa nhóm phân loại này"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                            </Button>
                           </div>
                         </div>
-                      );
-                    })}
-                  </div>
-                </div>
 
-                {/* Size Selection Section */}
-                <div className="space-y-2 border-t border-slate-100 dark:border-neutral-800 pt-4">
-                  <div className="flex items-center justify-between">
-                    <label className="text-xs font-bold text-slate-800 dark:text-neutral-200 uppercase tracking-wider">
-                      Kích thước / Size ({selectedSizes.length})
-                    </label>
-                    <div className="flex items-center gap-1.5">
-                      <Input
-                        value={customSizeInput}
-                        onChange={(e) => setCustomSizeInput(e.target.value)}
-                        onKeyDown={(e) => {
-                          if (e.key === "Enter") {
-                            e.preventDefault();
-                            addCustomSize();
-                          }
-                        }}
-                        placeholder="+ Nhập size..."
-                        className="h-7 text-xs w-32 uppercase dark:bg-[#202024] dark:border-neutral-700/80 dark:text-white"
-                      />
-                      <Button
-                        type="button"
-                        size="sm"
-                        variant="outline"
-                        onClick={addCustomSize}
-                        className="h-7 text-xs px-2 dark:bg-[#242428] dark:border-neutral-700 dark:text-neutral-200"
-                      >
-                        Thêm
-                      </Button>
-                    </div>
-                  </div>
-
-                  <div className="flex flex-wrap gap-1.5">
-                    {sizeChipsList.map((sz) => {
-                      const isSelected = selectedSizes.includes(sz);
-                      return (
-                        <div
-                          key={sz}
-                          className={`group relative inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-bold transition-all border shadow-sm ${
-                            isSelected
-                              ? "bg-slate-900 dark:bg-white text-white dark:text-black border-slate-900 dark:border-white"
-                              : "bg-slate-50 dark:bg-[#202024] text-slate-700 dark:text-neutral-200 border-slate-200 dark:border-neutral-700 hover:bg-slate-100 dark:hover:bg-neutral-800"
-                          }`}
-                        >
-                          <button
-                            type="button"
-                            onClick={() => {
-                              const next = isSelected
-                                ? selectedSizes.filter((x) => x !== sz)
-                                : [...selectedSizes, sz];
-                              setSelectedSizes(next);
-                              setSizeName(next.join(", "));
-                            }}
-                            className="flex items-center gap-1"
-                          >
-                            {isSelected ? `✓ ${sz}` : sz}
-                          </button>
-
-                          {/* Hover Pencil & Trash2 icons */}
-                          <div className="flex items-center gap-0.5 ml-1 border-l pl-1 border-indigo-300 dark:border-neutral-600 opacity-0 group-hover:opacity-100 transition-opacity">
-                            <button
-                              type="button"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                handleEditSizeChip(sz);
-                              }}
-                              className="p-0.5 text-slate-400 hover:text-slate-700 dark:hover:text-white rounded"
-                              title="Sửa size"
+                        {/* Chips List */}
+                        <div className="flex flex-wrap gap-1.5 pt-1">
+                          {group.options.map((opt) => (
+                            <div
+                              key={opt}
+                              className="inline-flex items-center gap-1.5 px-3 py-1 rounded-lg text-xs font-semibold bg-slate-900 dark:bg-white text-white dark:text-black border border-slate-900 dark:border-white shadow-sm"
                             >
-                              <Pencil className="h-3 w-3" />
-                            </button>
-                            <button
-                              type="button"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                handleDeleteSizeChip(sz);
-                              }}
-                              className="p-0.5 text-slate-400 hover:text-rose-200 rounded"
-                              title="Xóa size này khỏi danh sách"
-                            >
-                              <Trash2 className="h-3 w-3" />
-                            </button>
-                          </div>
+                              <span>{opt}</span>
+                              <div className="flex items-center gap-0.5 ml-1 border-l pl-1 border-slate-700 dark:border-neutral-300">
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    handleEditChip(group.id, opt);
+                                  }}
+                                  className="p-0.5 text-slate-300 hover:text-white dark:text-neutral-600 dark:hover:text-black rounded"
+                                  title="Sửa tên phân loại"
+                                >
+                                  <Pencil className="h-3 w-3" />
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    handleDeleteChip(group.id, opt);
+                                  }}
+                                  className="p-0.5 text-slate-300 hover:text-rose-400 dark:text-neutral-600 dark:hover:text-rose-600 rounded"
+                                  title="Xóa phân loại này"
+                                >
+                                  <X className="h-3.5 w-3.5" />
+                                </button>
+                              </div>
+                            </div>
+                          ))}
+                          {group.options.length === 0 && (
+                            <span className="text-[11px] text-slate-400 dark:text-neutral-500 italic py-1">
+                              Chưa có phân loại nào. Nhập tên vào ô trên và bấm Thêm hoặc nhấn Enter.
+                            </span>
+                          )}
                         </div>
-                      );
-                    })}
+                      </div>
+                    ))}
+
+                    {classificationGroups.length === 0 && (
+                      <div className="p-5 rounded-xl border border-dashed border-slate-300 dark:border-[#3C3C3C] text-center text-xs text-slate-500 dark:text-[#9D9D9D] flex flex-col items-center justify-center gap-2">
+                        <Layers className="h-6 w-6 text-slate-400 stroke-1" />
+                        <p>
+                          Sản phẩm này là <strong>Sản phẩm đơn (Không có biến thể)</strong>.
+                        </p>
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          onClick={handleAddClassificationGroup}
+                          className="h-7 text-xs font-semibold gap-1 dark:bg-[#2D2D30] dark:border-[#3C3C3C] dark:text-[#E0E0E0] hover:bg-slate-100 dark:hover:bg-[#37373D] mt-1"
+                        >
+                          <Plus className="h-3.5 w-3.5 text-emerald-500" />
+                          Thêm nhóm phân loại
+                        </Button>
+                      </div>
+                    )}
                   </div>
+
+                  {/* Variant Preview Table */}
+                  {previewData.previewVariants && previewData.previewVariants.length > 0 && (
+                    <div className="mt-4 pt-3 border-t border-slate-200 dark:border-[#333333] space-y-2">
+                      <div className="flex items-center justify-between text-xs">
+                        <span className="font-bold text-slate-800 dark:text-[#E0E0E0] uppercase tracking-wider flex items-center gap-1.5">
+                          <Eye className="h-3.5 w-3.5 text-blue-500" /> Bảng xem trước biến thể SKU ({previewData.previewVariants.length} mã)
+                        </span>
+                        <span className="text-[11px] text-slate-500 dark:text-[#9D9D9D]">
+                          Độ dài SKU: <strong className="text-slate-900 dark:text-white">{previewData.skuLength} ký tự</strong>
+                        </span>
+                      </div>
+                      <div className="max-h-48 overflow-y-auto hover-scrollbars rounded-xl border border-slate-200 dark:border-[#333333] bg-white dark:bg-[#1E1E1E]">
+                        <table className="w-full text-xs text-left">
+                          <thead className="bg-slate-50 dark:bg-[#252526] text-slate-600 dark:text-[#AAAAAA] sticky top-0 border-b border-slate-200 dark:border-[#333333] z-10">
+                            <tr>
+                              <th className="px-3 py-2 font-semibold">Tổ hợp phân loại</th>
+                              <th className="px-3 py-2 font-semibold">Mã SKU</th>
+                              <th className="px-3 py-2 font-semibold text-right">Độ dài</th>
+                              <th className="px-3 py-2 font-semibold text-right">Mã vạch Barcode</th>
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-slate-100 dark:divide-[#2C2C2E]">
+                            {previewData.previewVariants.map((v, i) => (
+                              <tr key={i} className="hover:bg-slate-50 dark:hover:bg-[#252526]">
+                                <td className="px-3 py-2 font-medium text-slate-800 dark:text-white">
+                                  {v.combinationName || "Sản phẩm đơn"}
+                                </td>
+                                <td className="px-3 py-2 font-mono font-bold text-amber-600 dark:text-amber-400">
+                                  {v.sku}
+                                </td>
+                                <td className="px-3 py-2 text-right font-mono text-[11px] text-slate-500 dark:text-[#888888]">
+                                  {v.sku.length} ký tự
+                                </td>
+                                <td className="px-3 py-2 text-right font-mono text-slate-600 dark:text-[#CCCCCC]">
+                                  {v.barcode}
+                                </td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    </div>
+                  )}
                 </div>
               </div>
 
               {/* Modal Footer Bar */}
-              <div className="flex items-center justify-end gap-3 px-6 py-4 border-t border-slate-100 dark:border-neutral-800 bg-slate-50/50 dark:bg-[#202024] shrink-0">
-                <Button type="button" variant="outline" onClick={() => setShowAddModal(false)} className="text-slate-600 dark:text-neutral-200 dark:bg-[#242428] dark:border-neutral-700">
+              <div className="flex items-center justify-end gap-3 px-6 py-4 border-t border-slate-100 dark:border-[#333333] bg-slate-50/50 dark:bg-[#1E1E1E] shrink-0">
+                <Button type="button" variant="outline" onClick={() => setShowAddModal(false)} className="text-slate-600 dark:text-[#E0E0E0] dark:bg-[#2D2D30] dark:border-[#3C3C3C] dark:hover:bg-[#37373D]">
                   Hủy bỏ
                 </Button>
                 <Button
@@ -4066,11 +5629,11 @@ export function ProductsClient({
 
       {/* Modal Thêm / Sửa Nhà sản xuất (NSX) */}
       {showMfrModal && (
-        <div className="fixed inset-0 z-[100] flex items-center justify-center bg-slate-950/70 backdrop-blur-sm p-4">
-          <div className="bg-white dark:bg-[#18181B] dark:border dark:border-neutral-800 rounded-2xl shadow-2xl max-w-md w-full overflow-hidden border border-slate-100 animate-in fade-in zoom-in-95 duration-150">
-            <div className="flex items-center justify-between px-6 py-4 border-b border-slate-100 dark:border-neutral-800 bg-slate-50/50 dark:bg-[#202024]">
+        <div className="fixed inset-0 z-[100] flex items-center justify-center bg-black/75 backdrop-blur-md p-4 animate-in fade-in duration-150">
+          <div className="bg-white dark:bg-[#252526] dark:border dark:border-[#333333] rounded-2xl shadow-2xl max-w-md w-full overflow-hidden border border-slate-100 animate-in fade-in zoom-in-95 duration-150">
+            <div className="flex items-center justify-between px-6 py-4 border-b border-slate-100 dark:border-[#333333] bg-slate-50/50 dark:bg-[#1E1E1E]">
               <div className="flex items-center gap-2">
-                <div className="p-1.5 rounded-lg bg-indigo-600 text-white">
+                <div className="p-1.5 rounded-lg bg-slate-900 dark:bg-white text-white dark:text-black">
                   <Building2 className="h-4 w-4" />
                 </div>
                 <h3 className="text-base font-bold text-slate-900 dark:text-white">
@@ -4080,7 +5643,7 @@ export function ProductsClient({
               <button
                 type="button"
                 onClick={() => setShowMfrModal(false)}
-                className="p-1 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-neutral-200 hover:bg-slate-100 dark:hover:bg-neutral-800"
+                className="p-1 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-[#2D2D30]"
               >
                 <X className="h-4 w-4" />
               </button>
@@ -4088,21 +5651,21 @@ export function ProductsClient({
 
             <form onSubmit={handleAddManufacturer} className="p-6 space-y-4">
               <div>
-                <label className="block text-xs font-bold text-slate-700 dark:text-neutral-200 uppercase tracking-wider mb-1">
+                <label className="block text-xs font-bold text-slate-700 dark:text-[#E0E0E0] uppercase tracking-wider mb-1">
                   Tên Nhà sản xuất (Xưởng may) *
                 </label>
                 <Input
                   value={mfrName}
                   onChange={(e) => setMfrName(e.target.value)}
                   placeholder="Ví dụ: Xưởng may Thanh Nam"
-                  className="h-10 text-sm dark:bg-[#202024] dark:border-neutral-700/80 dark:text-white"
+                  className="h-10 text-sm dark:bg-[#2D2D30] dark:border-[#3C3C3C] dark:text-white dark:placeholder:text-[#9D9D9D]"
                   required
                   autoFocus
                 />
               </div>
 
               <div>
-                <label className="block text-xs font-bold text-slate-700 dark:text-neutral-200 uppercase tracking-wider mb-1">
+                <label className="block text-xs font-bold text-slate-700 dark:text-[#E0E0E0] uppercase tracking-wider mb-1">
                   Mã NSX (3 chữ số EAN-8 Barcode)
                 </label>
                 <Input
@@ -4110,61 +5673,61 @@ export function ProductsClient({
                   onChange={(e) => setMfrCode(e.target.value.replace(/\D/g, "").slice(0, 3))}
                   placeholder="Ví dụ: 893 (để trống tự sinh ngẫu nhiên)"
                   maxLength={3}
-                  className="h-10 text-sm font-mono dark:bg-[#202024] dark:border-neutral-700/80 dark:text-white"
+                  className="h-10 text-sm font-mono dark:bg-[#2D2D30] dark:border-[#3C3C3C] dark:text-white"
                 />
-                <p className="text-[11px] text-slate-400 dark:text-neutral-400 mt-1">Dùng để ghép mã vạch sản phẩm chuẩn EAN-8</p>
+                <p className="text-[11px] text-slate-400 dark:text-[#9D9D9D] mt-1">Dùng để ghép mã vạch sản phẩm chuẩn EAN-8</p>
               </div>
 
               <div className="grid grid-cols-2 gap-3">
                 <div>
-                  <label className="block text-xs font-bold text-slate-700 dark:text-neutral-200 uppercase tracking-wider mb-1">
+                  <label className="block text-xs font-bold text-slate-700 dark:text-[#E0E0E0] uppercase tracking-wider mb-1">
                     Số điện thoại
                   </label>
                   <Input
                     value={mfrPhone}
                     onChange={(e) => setMfrPhone(e.target.value)}
                     placeholder="090..."
-                    className="h-9 text-sm dark:bg-[#202024] dark:border-neutral-700/80 dark:text-white"
+                    className="h-9 text-sm dark:bg-[#2D2D30] dark:border-[#3C3C3C] dark:text-white dark:placeholder:text-[#9D9D9D]"
                   />
                 </div>
                 <div>
-                  <label className="block text-xs font-bold text-slate-700 dark:text-neutral-200 uppercase tracking-wider mb-1">
+                  <label className="block text-xs font-bold text-slate-700 dark:text-[#E0E0E0] uppercase tracking-wider mb-1">
                     Mã số thuế
                   </label>
                   <Input
                     value={mfrTaxId}
                     onChange={(e) => setMfrTaxId(e.target.value)}
                     placeholder="MST..."
-                    className="h-9 text-sm dark:bg-[#202024] dark:border-neutral-700/80 dark:text-white"
+                    className="h-9 text-sm dark:bg-[#2D2D30] dark:border-[#3C3C3C] dark:text-white dark:placeholder:text-[#9D9D9D]"
                   />
                 </div>
               </div>
 
               <div>
-                <label className="block text-xs font-bold text-slate-700 dark:text-neutral-200 uppercase tracking-wider mb-1">
+                <label className="block text-xs font-bold text-slate-700 dark:text-[#E0E0E0] uppercase tracking-wider mb-1">
                   Địa chỉ xưởng / trụ sở
                 </label>
                 <Input
                   value={mfrAddress}
                   onChange={(e) => setMfrAddress(e.target.value)}
                   placeholder="Địa chỉ..."
-                  className="h-9 text-sm dark:bg-[#202024] dark:border-neutral-700/80 dark:text-white"
+                  className="h-9 text-sm dark:bg-[#2D2D30] dark:border-[#3C3C3C] dark:text-white dark:placeholder:text-[#9D9D9D]"
                 />
               </div>
 
-              <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-100 dark:border-neutral-800">
+              <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-100 dark:border-[#333333]">
                 <Button
                   type="button"
                   variant="outline"
                   onClick={() => setShowMfrModal(false)}
-                  className="text-xs h-9 dark:bg-[#242428] dark:border-neutral-700 dark:text-neutral-200"
+                  className="text-xs h-9 dark:bg-[#2D2D30] dark:border-[#3C3C3C] dark:text-[#E0E0E0] dark:hover:bg-[#37373D]"
                 >
                   Hủy
                 </Button>
                 <Button
                   type="submit"
                   disabled={isMfrSubmitting}
-                  className="text-xs h-9 bg-indigo-600 hover:bg-indigo-700 text-white font-bold"
+                  className="text-xs h-9 bg-slate-900 hover:bg-slate-800 text-white dark:bg-white dark:text-black dark:hover:bg-neutral-200 font-bold"
                 >
                   {isMfrSubmitting ? "Đang lưu..." : editingMfr ? "Cập nhật" : "Tạo Nhà sản xuất"}
                 </Button>
@@ -4176,22 +5739,22 @@ export function ProductsClient({
 
       {/* Modal Quản lý Danh sách Nhà sản xuất (NSX) */}
       {showMfrListModal && (
-        <div className="fixed inset-0 z-[100] flex items-center justify-center bg-slate-950/70 backdrop-blur-sm p-4 overflow-y-auto">
-          <div className="bg-white dark:bg-[#18181B] dark:border dark:border-neutral-800 rounded-2xl shadow-2xl max-w-2xl w-full flex flex-col max-h-[90vh] overflow-hidden border border-slate-100 animate-in fade-in zoom-in-95 duration-150">
+        <div className="fixed inset-0 z-[100] flex items-center justify-center bg-black/75 backdrop-blur-md p-4 overflow-y-auto animate-in fade-in duration-150">
+          <div className="bg-white dark:bg-[#252526] dark:border dark:border-[#333333] rounded-2xl shadow-2xl max-w-2xl w-full flex flex-col max-h-[90vh] overflow-hidden border border-slate-100 animate-in fade-in zoom-in-95 duration-150">
             {/* Modal Header */}
-            <div className="flex items-center justify-between px-6 py-4 border-b border-slate-100 dark:border-neutral-800 bg-slate-50/50 dark:bg-[#202024] shrink-0">
+            <div className="flex items-center justify-between px-6 py-4 border-b border-slate-100 dark:border-[#333333] bg-slate-50/50 dark:bg-[#1E1E1E] shrink-0">
               <div className="flex items-center gap-2.5">
-                <div className="p-2 rounded-xl bg-indigo-600 text-white shadow-md">
+                <div className="p-2 rounded-xl bg-slate-900 dark:bg-white text-white dark:text-black shadow-md">
                   <Building2 className="h-5 w-5" />
                 </div>
                 <div>
                   <h3 className="text-base font-bold text-slate-900 dark:text-white flex items-center gap-2">
                     Quản lý Nhà sản xuất / Xưởng may
-                    <span className="text-xs px-2 py-0.5 rounded-full bg-indigo-50 dark:bg-indigo-950/70 text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800/60 font-semibold">
+                    <span className="text-xs px-2 py-0.5 rounded-full bg-slate-100 dark:bg-[#2D2D30] text-slate-900 dark:text-white border border-slate-200 dark:border-[#3C3C3C] font-semibold">
                       {manufacturers.length} NSX
                     </span>
                   </h3>
-                  <p className="text-xs text-slate-500 dark:text-neutral-400">Khai báo danh sách xưởng may, nhà cung ứng và mã barcode EAN-8</p>
+                  <p className="text-xs text-slate-500 dark:text-[#9D9D9D]">Khai báo danh sách xưởng may, nhà cung ứng và mã barcode EAN-8</p>
                 </div>
               </div>
               <div className="flex items-center gap-2">
@@ -4206,13 +5769,13 @@ export function ProductsClient({
                     setMfrTaxId("");
                     setShowMfrModal(true);
                   }}
-                  className="bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold shadow-sm"
+                  className="bg-slate-900 hover:bg-slate-800 text-white dark:bg-white dark:text-black dark:hover:bg-neutral-200 text-xs font-bold shadow-sm"
                 >
                   <Plus className="h-3.5 w-3.5 mr-1" /> Thêm NSX mới
                 </Button>
                 <button
                   onClick={() => setShowMfrListModal(false)}
-                  className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-neutral-200 hover:bg-slate-200/60 dark:hover:bg-neutral-800 transition-colors"
+                  className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-white hover:bg-slate-200/60 dark:hover:bg-[#2D2D30] transition-colors"
                 >
                   <X className="h-5 w-5" />
                 </button>
@@ -4220,14 +5783,14 @@ export function ProductsClient({
             </div>
 
             {/* Modal Body: Table of Manufacturers */}
-            <div className="p-6 overflow-y-auto flex-1 divide-y divide-slate-100 dark:divide-neutral-800">
+            <div className="p-6 overflow-y-auto flex-1 divide-y divide-slate-100 dark:divide-[#333333]">
               {manufacturers.length === 0 ? (
                 <div className="py-12 text-center">
-                  <div className="inline-flex p-3 rounded-2xl bg-indigo-50 dark:bg-indigo-950/60 text-indigo-600 dark:text-indigo-400 mb-3">
+                  <div className="inline-flex p-3 rounded-2xl bg-slate-100 dark:bg-[#2D2D30] text-slate-900 dark:text-white mb-3">
                     <Building2 className="h-8 w-8 stroke-[1.5]" />
                   </div>
-                  <p className="text-sm font-semibold text-slate-700 dark:text-neutral-200">Chưa có Nhà sản xuất nào</p>
-                  <p className="text-xs text-slate-400 dark:text-neutral-400 mt-1 max-w-xs mx-auto">
+                  <p className="text-sm font-semibold text-slate-700 dark:text-[#E0E0E0]">Chưa có Nhà sản xuất nào</p>
+                  <p className="text-xs text-slate-400 dark:text-[#9D9D9D] mt-1 max-w-xs mx-auto">
                     Thêm các xưởng may hoặc đối tác sản xuất để quản lý đơn đặt hàng và sinh mã vạch Barcode.
                   </p>
                   <Button
@@ -4241,16 +5804,16 @@ export function ProductsClient({
                       setMfrTaxId("");
                       setShowMfrModal(true);
                     }}
-                    className="mt-4 bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold"
+                    className="mt-4 bg-slate-900 hover:bg-slate-800 text-white dark:bg-white dark:text-black dark:hover:bg-neutral-200 text-xs font-bold"
                   >
                     <Plus className="h-3.5 w-3.5 mr-1" /> Thêm Nhà sản xuất đầu tiên
                   </Button>
                 </div>
               ) : (
-                <div className="overflow-x-auto rounded-xl border border-slate-200 dark:border-neutral-700">
+                <div className="overflow-x-auto rounded-xl border border-slate-200 dark:border-[#3C3C3C]">
                   <table className="w-full text-xs text-left">
                     <thead>
-                      <tr className="bg-slate-50 dark:bg-[#26262B] border-b dark:border-neutral-700 text-slate-600 dark:text-neutral-200 uppercase font-bold">
+                      <tr className="bg-slate-50 dark:bg-[#1E1E1E] border-b dark:border-[#3C3C3C] text-slate-600 dark:text-[#E0E0E0] uppercase font-bold">
                         <th className="px-4 py-3">Mã EAN-8</th>
                         <th className="px-4 py-3">Tên Nhà sản xuất / Xưởng</th>
                         <th className="px-4 py-3">Điện thoại</th>
@@ -4258,23 +5821,23 @@ export function ProductsClient({
                         <th className="px-4 py-3 text-right">Thao tác</th>
                       </tr>
                     </thead>
-                    <tbody className="divide-y divide-slate-100 dark:divide-neutral-800">
+                    <tbody className="divide-y divide-slate-100 dark:divide-[#333333]">
                       {manufacturers.map((m) => (
-                        <tr key={m.id} className="hover:bg-slate-50/80 dark:hover:bg-white/5 transition-colors">
+                        <tr key={m.id} className="hover:bg-slate-50/80 dark:hover:bg-[#2D2D30] transition-colors">
                           <td className="px-4 py-3">
-                            <span className="font-mono font-bold text-indigo-700 dark:text-indigo-300 bg-indigo-50 dark:bg-indigo-950/70 border border-indigo-200 dark:border-indigo-800/60 px-2 py-0.5 rounded text-[11px]">
+                            <span className="font-mono font-bold text-slate-900 dark:text-white bg-slate-100 dark:bg-[#2D2D30] border border-slate-200 dark:border-[#3C3C3C] px-2 py-0.5 rounded text-[11px]">
                               {m.code}
                             </span>
                           </td>
                           <td className="px-4 py-3 font-semibold text-slate-900 dark:text-white">
                             {m.name}
                           </td>
-                          <td className="px-4 py-3 text-slate-600 dark:text-neutral-300">
-                            {m.phone || <span className="text-slate-400 dark:text-neutral-500 italic">--</span>}
+                          <td className="px-4 py-3 text-slate-600 dark:text-[#CCCCCC]">
+                            {m.phone || <span className="text-slate-400 dark:text-[#9D9D9D] italic">--</span>}
                           </td>
-                          <td className="px-4 py-3 text-slate-500 dark:text-neutral-400">
-                            <div>{m.address || <span className="text-slate-400 dark:text-neutral-500 italic">Chưa có địa chỉ</span>}</div>
-                            {m.taxId && <div className="text-[10px] text-slate-400 dark:text-neutral-500">MST: {m.taxId}</div>}
+                          <td className="px-4 py-3 text-slate-500 dark:text-[#9D9D9D]">
+                            <div>{m.address || <span className="text-slate-400 dark:text-[#9D9D9D] italic">Chưa có địa chỉ</span>}</div>
+                            {m.taxId && <div className="text-[10px] text-slate-400 dark:text-[#9D9D9D]">MST: {m.taxId}</div>}
                           </td>
                           <td className="px-4 py-3 text-right">
                             <div className="flex items-center justify-end gap-1.5">
@@ -4290,7 +5853,7 @@ export function ProductsClient({
                                   setMfrTaxId(m.taxId || "");
                                   setShowMfrModal(true);
                                 }}
-                                className="h-7 text-[11px] px-2 text-slate-700 dark:text-neutral-200 hover:text-indigo-600 dark:hover:text-white border-slate-200 dark:border-neutral-700 dark:bg-[#242428]"
+                                className="h-7 text-[11px] px-2 text-slate-700 dark:text-[#E0E0E0] hover:text-slate-900 dark:hover:text-white border-slate-200 dark:border-[#3C3C3C] dark:bg-[#2D2D30] dark:hover:bg-[#37373D]"
                               >
                                 <Pencil className="h-3 w-3 mr-1" /> Sửa
                               </Button>
@@ -4331,8 +5894,8 @@ export function ProductsClient({
             </div>
 
             {/* Modal Footer */}
-            <div className="flex items-center justify-end px-6 py-3 border-t border-slate-100 dark:border-neutral-800 bg-slate-50/50 dark:bg-[#202024] shrink-0">
-              <Button variant="outline" size="sm" onClick={() => setShowMfrListModal(false)} className="dark:bg-[#242428] dark:border-neutral-700 dark:text-neutral-200">
+            <div className="flex items-center justify-end px-6 py-3 border-t border-slate-100 dark:border-[#333333] bg-slate-50/50 dark:bg-[#1E1E1E] shrink-0">
+              <Button variant="outline" size="sm" onClick={() => setShowMfrListModal(false)} className="dark:bg-[#2D2D30] dark:border-[#3C3C3C] dark:text-[#E0E0E0] dark:hover:bg-[#37373D]">
                 Đóng
               </Button>
             </div>
@@ -4342,98 +5905,146 @@ export function ProductsClient({
 
       {/* Modal Sửa Dòng Sản Phẩm / SKU (editingGroup) */}
       {editingGroup && (
-        <div className="fixed inset-0 z-[100] flex items-center justify-center bg-slate-900/60 backdrop-blur-sm p-4 overflow-y-auto">
-          <div className="bg-white dark:bg-[#18181B] dark:border dark:border-neutral-800 rounded-2xl shadow-2xl max-w-xl w-full p-6 space-y-6 max-h-[90vh] overflow-y-auto">
-            <div className="flex items-center justify-between border-b dark:border-neutral-800 pb-4">
+        <div className="fixed inset-0 z-[100] flex items-center justify-center bg-black/75 backdrop-blur-md p-4 overflow-y-auto animate-in fade-in duration-150">
+          <div className="bg-white dark:bg-[#252526] dark:border dark:border-[#333333] rounded-2xl shadow-2xl max-w-xl w-full p-6 space-y-6 max-h-[90vh] overflow-y-auto">
+            <div className="flex items-center justify-between border-b dark:border-[#333333] pb-4">
               <div>
                 <h3 className="text-lg font-bold text-slate-900 dark:text-white flex items-center gap-2">
-                  <Pencil className="h-5 w-5 text-indigo-600 dark:text-indigo-400" /> Sửa Dòng Sản Phẩm & SKU
+                  <Pencil className="h-5 w-5 text-slate-900 dark:text-white" /> Sửa Dòng Sản Phẩm & SKU
                 </h3>
-                <p className="text-xs text-slate-500 dark:text-neutral-400 font-mono">Mã gốc: {editingGroup.baseSku}xxxx</p>
+                <p className="text-xs text-slate-500 dark:text-[#9D9D9D] font-mono">Mã gốc: {editingGroup.baseSku}xxxx</p>
               </div>
-              <button onClick={() => setEditingGroup(null)} className="text-slate-400 hover:text-slate-600 dark:hover:text-neutral-200">
+              <button onClick={() => setEditingGroup(null)} className="text-slate-400 hover:text-slate-600 dark:hover:text-white">
                 <X className="h-5 w-5" />
               </button>
             </div>
 
             <form onSubmit={handleSaveGroupEdit} className="space-y-4">
               <div>
-                <label className="block text-xs font-bold text-slate-700 dark:text-neutral-200 uppercase tracking-wider mb-1">Tên sản phẩm *</label>
+                <label className="block text-xs font-bold text-slate-700 dark:text-[#E0E0E0] uppercase tracking-wider mb-1">Tên sản phẩm *</label>
                 <Input
                   value={editName}
                   onChange={(e) => setEditName(e.target.value)}
-                  className="dark:bg-[#202024] dark:border-neutral-700/80 dark:text-white"
+                  className="dark:bg-[#2D2D30] dark:border-[#3C3C3C] dark:text-white dark:placeholder:text-[#9D9D9D]"
                   required
                 />
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div>
-                  <label className="block text-xs font-bold text-slate-700 dark:text-neutral-200 uppercase tracking-wider mb-1">Thương hiệu (Brand)</label>
+                  <label className="block text-xs font-bold text-slate-700 dark:text-[#E0E0E0] uppercase tracking-wider mb-1">Thương hiệu (Brand)</label>
                   <Input
                     value={editBrandName}
                     onChange={(e) => setEditBrandName(e.target.value)}
                     placeholder="VD: Dakblancy"
-                    className="dark:bg-[#202024] dark:border-neutral-700/80 dark:text-white"
+                    className="dark:bg-[#2D2D30] dark:border-[#3C3C3C] dark:text-white dark:placeholder:text-[#9D9D9D]"
                   />
                 </div>
 
                 <div>
-                  <label className="block text-xs font-bold text-slate-700 dark:text-neutral-200 uppercase tracking-wider mb-1">Đơn vị tính</label>
+                  <label className="block text-xs font-bold text-slate-700 dark:text-[#E0E0E0] uppercase tracking-wider mb-1">Đơn vị tính</label>
                   <Input
                     value={editUnit}
                     onChange={(e) => setEditUnit(e.target.value)}
-                    className="dark:bg-[#202024] dark:border-neutral-700/80 dark:text-white"
+                    className="dark:bg-[#2D2D30] dark:border-[#3C3C3C] dark:text-white dark:placeholder:text-[#9D9D9D]"
                   />
                 </div>
               </div>
 
+              <div>
+                <label className="block text-xs font-bold text-slate-700 dark:text-[#E0E0E0] uppercase tracking-wider mb-1 flex items-center gap-1.5">
+                  <Tag className="h-3.5 w-3.5 text-slate-700 dark:text-[#CCCCCC]" /> Bộ sưu tập / Mùa vụ
+                </label>
+                <Select
+                  value={editCollectionId}
+                  onChange={(e) => setEditCollectionId(e.target.value)}
+                  className="w-full text-sm dark:bg-[#2D2D30] dark:border-[#3C3C3C] dark:text-white"
+                >
+                  <option value="">-- Không thuộc BST nào --</option>
+                  {collections.map((col) => (
+                    <option key={col.id} value={col.id}>
+                      [{col.code}] {col.name}
+                    </option>
+                  ))}
+                </Select>
+              </div>
+
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div>
-                  <label className="block text-xs font-bold text-slate-700 dark:text-neutral-200 uppercase tracking-wider mb-1">Màu sắc (phân cách bởi dấu phẩy)</label>
+                  <label className="block text-xs font-bold text-slate-700 dark:text-[#E0E0E0] uppercase tracking-wider mb-1">Màu sắc (phân cách bởi dấu phẩy)</label>
                   <Input
                     value={editColorsInput}
                     onChange={(e) => setEditColorsInput(e.target.value)}
                     placeholder="Đỏ, Đen, Xanh..."
-                    className="dark:bg-[#202024] dark:border-neutral-700/80 dark:text-white"
+                    className="dark:bg-[#2D2D30] dark:border-[#3C3C3C] dark:text-white dark:placeholder:text-[#9D9D9D]"
                   />
                 </div>
 
                 <div>
-                  <label className="block text-xs font-bold text-slate-700 dark:text-neutral-200 uppercase tracking-wider mb-1">Size (phân cách bởi dấu phẩy)</label>
+                  <label className="block text-xs font-bold text-slate-700 dark:text-[#E0E0E0] uppercase tracking-wider mb-1">Size (phân cách bởi dấu phẩy)</label>
                   <Input
                     value={editSizesInput}
                     onChange={(e) => setEditSizesInput(e.target.value)}
                     placeholder="S, M, L, XL..."
-                    className="dark:bg-[#202024] dark:border-neutral-700/80 dark:text-white"
+                    className="dark:bg-[#2D2D30] dark:border-[#3C3C3C] dark:text-white dark:placeholder:text-[#9D9D9D]"
                   />
                 </div>
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div>
-                  <label className="block text-xs font-bold text-slate-700 dark:text-neutral-200 uppercase tracking-wider mb-1">Giá nhập (VND)</label>
+                  <label className="block text-xs font-bold text-slate-700 dark:text-[#E0E0E0] uppercase tracking-wider mb-1">
+                    Giá vốn cơ sở (VNĐ)
+                  </label>
                   <Input
                     type="number"
                     value={editCostPrice}
                     onChange={(e) => setEditCostPrice(e.target.value)}
-                    className="dark:bg-[#202024] dark:border-neutral-700/80 dark:text-white font-mono"
+                    className="dark:bg-[#2D2D30] dark:border-[#3C3C3C] dark:text-white font-mono"
                   />
                 </div>
 
                 <div>
-                  <label className="block text-xs font-bold text-slate-700 dark:text-neutral-200 uppercase tracking-wider mb-1">Giá bán (VND) *</label>
+                  <label className="block text-xs font-bold text-slate-700 dark:text-[#E0E0E0] uppercase tracking-wider mb-1">
+                    Giá bán (VNĐ) *
+                  </label>
                   <Input
                     type="number"
                     value={editSellingPrice}
                     onChange={(e) => setEditSellingPrice(e.target.value)}
-                    className="dark:bg-[#202024] dark:border-neutral-700/80 dark:text-white font-mono"
+                    className="dark:bg-[#2D2D30] dark:border-[#3C3C3C] dark:text-white font-mono"
                     required
                   />
+                  {(() => {
+                    const sug = editingGroup.variants.find((v) => (v.suggestedPrice || 0) > 0)?.suggestedPrice || 0;
+                    if (sug > 0) {
+                      return (
+                        <div className="mt-1.5 p-2 rounded-lg bg-amber-50 dark:bg-amber-950/30 border border-amber-200/80 dark:border-amber-800/40 flex items-center justify-between text-xs">
+                          <div className="flex items-center gap-1.5 text-amber-800 dark:text-amber-300">
+                            <Sparkles className="w-3.5 h-3.5 text-amber-500 flex-shrink-0" />
+                            <span>
+                              Gợi ý từ đơn NSX:{" "}
+                              <strong className="font-mono font-bold">
+                                {(sug).toLocaleString("vi-VN")} ₫
+                              </strong>
+                            </span>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => setEditSellingPrice(String(sug))}
+                            className="px-2 py-0.5 rounded bg-amber-200 hover:bg-amber-300 dark:bg-amber-800 dark:hover:bg-amber-700 text-amber-950 dark:text-amber-100 font-semibold text-[11px] transition-colors"
+                          >
+                            Dùng giá này
+                          </button>
+                        </div>
+                      );
+                    }
+                    return null;
+                  })()}
                 </div>
               </div>
 
-              <div className="flex items-center justify-between border-t dark:border-neutral-800 pt-4">
+              <div className="flex items-center justify-between border-t dark:border-[#333333] pt-4">
                 <Button
                   type="button"
                   variant="outline"
@@ -4474,10 +6085,10 @@ export function ProductsClient({
                   <Trash2 className="h-3.5 w-3.5 mr-1" /> Xóa cụm này
                 </Button>
                 <div className="flex items-center gap-2">
-                  <Button type="button" variant="outline" onClick={() => setEditingGroup(null)} className="dark:bg-[#242428] dark:border-neutral-700 dark:text-neutral-200">
+                  <Button type="button" variant="outline" onClick={() => setEditingGroup(null)} className="dark:bg-[#2D2D30] dark:border-[#3C3C3C] dark:text-[#E0E0E0] dark:hover:bg-[#37373D]">
                     Hủy
                   </Button>
-                  <Button type="submit" disabled={isEditSubmitting} className="bg-indigo-600 hover:bg-indigo-700 text-white font-bold">
+                  <Button type="submit" disabled={isEditSubmitting} className="bg-slate-900 hover:bg-slate-800 text-white dark:bg-white dark:text-black dark:hover:bg-neutral-200 font-bold">
                     {isEditSubmitting ? "Đang lưu..." : "Lưu Cập Nhật SKU"}
                   </Button>
                 </div>
@@ -4489,75 +6100,117 @@ export function ProductsClient({
 
       {/* Modal Sửa Biến Thể Đơn Lẻ (editingVariant) */}
       {editingVariant && (
-        <div className="fixed inset-0 z-[100] flex items-center justify-center bg-slate-900/60 backdrop-blur-sm p-4 overflow-y-auto">
-          <div className="bg-white dark:bg-[#18181B] dark:border dark:border-neutral-800 rounded-2xl shadow-2xl max-w-lg w-full p-6 space-y-6 max-h-[90vh] overflow-y-auto">
-            <div className="flex items-center justify-between border-b dark:border-neutral-800 pb-4">
+        <div className="fixed inset-0 z-[100] flex items-center justify-center bg-black/75 backdrop-blur-md p-4 overflow-y-auto animate-in fade-in duration-150">
+          <div className="bg-white dark:bg-[#252526] dark:border dark:border-[#333333] rounded-2xl shadow-2xl max-w-lg w-full p-6 space-y-6 max-h-[90vh] overflow-y-auto">
+            <div className="flex items-center justify-between border-b dark:border-[#333333] pb-4">
               <div>
                 <h3 className="text-lg font-bold text-slate-900 dark:text-white flex items-center gap-2">
-                  <Pencil className="h-5 w-5 text-indigo-600 dark:text-indigo-400" /> Sửa Biến Thể SKU
+                  <Pencil className="h-5 w-5 text-slate-900 dark:text-white" /> Sửa Biến Thể SKU
                 </h3>
-                <p className="text-xs text-slate-500 dark:text-neutral-400 font-mono">Mã SKU: {editingVariant.sku}</p>
+                <p className="text-xs text-slate-500 dark:text-[#9D9D9D] font-mono">Mã SKU: {editingVariant.sku}</p>
               </div>
-              <button onClick={() => setEditingVariant(null)} className="text-slate-400 hover:text-slate-600 dark:hover:text-neutral-200">
+              <button onClick={() => setEditingVariant(null)} className="text-slate-400 hover:text-slate-600 dark:hover:text-white">
                 <X className="h-5 w-5" />
               </button>
             </div>
 
             <form onSubmit={handleSaveVariantEdit} className="space-y-4">
               <div>
-                <label className="block text-xs font-bold text-slate-700 dark:text-neutral-200 uppercase tracking-wider mb-1">Tên sản phẩm</label>
+                <label className="block text-xs font-bold text-slate-700 dark:text-[#E0E0E0] uppercase tracking-wider mb-1">Tên sản phẩm</label>
                 <Input
                   value={editName}
                   onChange={(e) => setEditName(e.target.value)}
-                  className="dark:bg-[#202024] dark:border-neutral-700/80 dark:text-white"
+                  className="dark:bg-[#2D2D30] dark:border-[#3C3C3C] dark:text-white dark:placeholder:text-[#9D9D9D]"
                   required
                 />
               </div>
 
+              <div>
+                <label className="block text-xs font-bold text-slate-700 dark:text-[#E0E0E0] uppercase tracking-wider mb-1 flex items-center gap-1.5">
+                  <Tag className="h-3.5 w-3.5 text-slate-700 dark:text-[#CCCCCC]" /> Bộ sưu tập / Mùa vụ
+                </label>
+                <Select
+                  value={editCollectionId}
+                  onChange={(e) => setEditCollectionId(e.target.value)}
+                  className="w-full text-sm dark:bg-[#2D2D30] dark:border-[#3C3C3C] dark:text-white"
+                >
+                  <option value="">-- Không thuộc BST nào --</option>
+                  {collections.map((col) => (
+                    <option key={col.id} value={col.id}>
+                      [{col.code}] {col.name}
+                    </option>
+                  ))}
+                </Select>
+              </div>
+
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div>
-                  <label className="block text-xs font-bold text-slate-700 dark:text-neutral-200 uppercase tracking-wider mb-1">Màu sắc</label>
+                  <label className="block text-xs font-bold text-slate-700 dark:text-[#E0E0E0] uppercase tracking-wider mb-1">Màu sắc</label>
                   <Input
                     value={editColorName}
                     onChange={(e) => setEditColorName(e.target.value)}
-                    className="dark:bg-[#202024] dark:border-neutral-700/80 dark:text-white"
+                    className="dark:bg-[#2D2D30] dark:border-[#3C3C3C] dark:text-white dark:placeholder:text-[#9D9D9D]"
                   />
                 </div>
 
                 <div>
-                  <label className="block text-xs font-bold text-slate-700 dark:text-neutral-200 uppercase tracking-wider mb-1">Size</label>
+                  <label className="block text-xs font-bold text-slate-700 dark:text-[#E0E0E0] uppercase tracking-wider mb-1">Size</label>
                   <Input
                     value={editSizeName}
                     onChange={(e) => setEditSizeName(e.target.value)}
-                    className="dark:bg-[#202024] dark:border-neutral-700/80 dark:text-white"
+                    className="dark:bg-[#2D2D30] dark:border-[#3C3C3C] dark:text-white dark:placeholder:text-[#9D9D9D]"
                   />
                 </div>
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div>
-                  <label className="block text-xs font-bold text-slate-700 dark:text-neutral-200 uppercase tracking-wider mb-1">Giá nhập (VND)</label>
+                  <label className="block text-xs font-bold text-slate-700 dark:text-[#E0E0E0] uppercase tracking-wider mb-1">
+                    Giá vốn cơ sở (VNĐ)
+                  </label>
                   <Input
                     type="number"
                     value={editCostPrice}
                     onChange={(e) => setEditCostPrice(e.target.value)}
-                    className="dark:bg-[#202024] dark:border-neutral-700/80 dark:text-white font-mono"
+                    className="dark:bg-[#2D2D30] dark:border-[#3C3C3C] dark:text-white font-mono"
                   />
                 </div>
 
                 <div>
-                  <label className="block text-xs font-bold text-slate-700 dark:text-neutral-200 uppercase tracking-wider mb-1">Giá bán (VND) *</label>
+                  <label className="block text-xs font-bold text-slate-700 dark:text-[#E0E0E0] uppercase tracking-wider mb-1">
+                    Giá bán (VNĐ) *
+                  </label>
                   <Input
                     type="number"
                     value={editSellingPrice}
                     onChange={(e) => setEditSellingPrice(e.target.value)}
-                    className="dark:bg-[#202024] dark:border-neutral-700/80 dark:text-white font-mono"
+                    className="dark:bg-[#2D2D30] dark:border-[#3C3C3C] dark:text-white font-mono"
                     required
                   />
+                  {((editingVariant.suggestedPrice || 0) > 0) && (
+                    <div className="mt-1.5 p-2 rounded-lg bg-amber-50 dark:bg-amber-950/30 border border-amber-200/80 dark:border-amber-800/40 flex items-center justify-between text-xs">
+                      <div className="flex items-center gap-1.5 text-amber-800 dark:text-amber-300">
+                        <Sparkles className="w-3.5 h-3.5 text-amber-500 flex-shrink-0" />
+                        <span>
+                          Gợi ý từ đơn NSX:{" "}
+                          <strong className="font-mono font-bold">
+                            {(editingVariant.suggestedPrice || 0).toLocaleString("vi-VN")} ₫
+                          </strong>
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setEditSellingPrice(String(editingVariant.suggestedPrice || 0))}
+                        className="px-2 py-0.5 rounded bg-amber-200 hover:bg-amber-300 dark:bg-amber-800 dark:hover:bg-amber-700 text-amber-950 dark:text-amber-100 font-semibold text-[11px] transition-colors"
+                      >
+                        Dùng giá này
+                      </button>
+                    </div>
+                  )}
                 </div>
               </div>
 
-              <div className="flex items-center justify-between border-t dark:border-neutral-800 pt-4">
+              <div className="flex items-center justify-between border-t dark:border-[#333333] pt-4">
                 <Button
                   type="button"
                   variant="outline"
@@ -4587,10 +6240,10 @@ export function ProductsClient({
                   <Trash2 className="h-3.5 w-3.5 mr-1" /> Xóa biến thể
                 </Button>
                 <div className="flex items-center gap-2">
-                  <Button type="button" variant="outline" onClick={() => setEditingVariant(null)} className="dark:bg-[#242428] dark:border-neutral-700 dark:text-neutral-200">
+                  <Button type="button" variant="outline" onClick={() => setEditingVariant(null)} className="dark:bg-[#2D2D30] dark:border-[#3C3C3C] dark:text-[#E0E0E0] dark:hover:bg-[#37373D]">
                     Hủy
                   </Button>
-                  <Button type="submit" disabled={isEditSubmitting} className="bg-indigo-600 hover:bg-indigo-700 text-white font-bold">
+                  <Button type="submit" disabled={isEditSubmitting} className="bg-slate-900 hover:bg-slate-800 text-white dark:bg-white dark:text-black dark:hover:bg-neutral-200 font-bold">
                     {isEditSubmitting ? "Đang lưu..." : "Lưu Thay Đổi"}
                   </Button>
                 </div>

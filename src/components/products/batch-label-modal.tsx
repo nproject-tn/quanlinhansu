@@ -289,7 +289,7 @@ export function BatchLabelPrintModal({ po, isOpen, onClose }: Props) {
       <div className="fixed inset-0 z-[100] flex items-center justify-center p-3 sm:p-6 overflow-y-auto print:hidden">
         {/* Full-viewport edge-to-edge dark blur backdrop cover */}
         <div
-          className="fixed inset-0 w-full h-full min-h-screen bg-slate-950/60 backdrop-blur-md"
+          className="fixed inset-0 w-full h-full min-h-screen bg-black/75 backdrop-blur-md"
           onClick={onClose}
         />
 

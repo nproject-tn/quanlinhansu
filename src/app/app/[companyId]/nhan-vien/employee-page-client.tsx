@@ -1296,7 +1296,16 @@ export function EmployeePageClient({ userRole, userPermissions, companyId }: { u
                     </td>
                     <td className="py-3 pr-4">{emp.position}</td>
                     <td className="py-3 pr-4">{emp.actualHours}h</td>
-                    <td className="py-3 pr-4">{emp.overtimeHours}h</td>
+                    <td className="py-3 pr-4">
+                      <span className={cn(
+                        "font-medium",
+                        emp.overtimeHours > 0 && "text-emerald-600 dark:text-emerald-400",
+                        emp.overtimeHours < 0 && "text-rose-600 dark:text-rose-400",
+                        emp.overtimeHours === 0 && "text-slate-500 dark:text-neutral-400"
+                      )}>
+                        {emp.overtimeHours > 0 ? `+${emp.overtimeHours}` : emp.overtimeHours}h
+                      </span>
+                    </td>
                     <td className="py-3 pr-4 font-medium text-blue-600">{emp.totalHours}h</td>
                     <td className="py-3 pr-4">{emp.actualShifts}</td>
                     <td className="py-3 pr-4">{emp.maxHoursPerMonth}h</td>

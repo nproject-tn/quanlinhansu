@@ -945,9 +945,9 @@ export default function ShiftConfigClient({
 
     if (res.status === 409 && data.requiresConfirmation) {
       const confirmCascade = await confirm({
-        title: `Cảnh báo: Ca "${shift.name}" đã có nhân viên được xếp!`,
-        description: `Hiện có ${data.assignmentCount} lượt xếp ca của nhân viên đang áp dụng ca này. Nếu bạn xóa ca, toàn bộ ${data.assignmentCount} lượt xếp ca này trên "Lịch xếp ca" sẽ bị xóa hoàn toàn để tránh phát sinh ca vô hình. Bạn có chắc chắn muốn xóa không?`,
-        confirmLabel: "Đồng ý xóa ca và toàn bộ lịch đã xếp",
+        title: `Xác nhận xóa ca "${shift.name}"?`,
+        description: data.message || `Hiện có ${data.assignmentCount} lượt xếp ca ở tương lai sẽ bị làm sạch. Các ca đã có nhân viên làm trong quá khứ sẽ được bảo tồn nguyên vẹn trên Lịch xếp ca. Bạn có chắc chắn muốn xóa không?`,
+        confirmLabel: "Đồng ý xóa ca",
         cancelLabel: "Hủy bỏ",
         tone: "destructive",
       });
@@ -961,7 +961,7 @@ export default function ShiftConfigClient({
         setMessage(cascadeData.error ?? "Lỗi xóa ca");
         return;
       }
-      setMessage(cascadeData.message ?? "Đã xóa ca và làm sạch lịch xếp ca");
+      setMessage(cascadeData.message ?? "Đã xóa ca khỏi cấu hình");
       await loadPeriodsAndConfig(selectedStore, selectedMonth, activePeriod?.id);
       return;
     }
@@ -1342,9 +1342,9 @@ export default function ShiftConfigClient({
       if (res.status === 409 && data.requiresConfirmation) {
         setLoading(false);
         const confirmCascade = await confirm({
-          title: "Cảnh báo: Bảng cấu hình đã có nhân viên được xếp ca!",
-          description: `Hiện có ${data.assignmentCount} lượt xếp ca của nhân viên trong khoảng ngày này (${formatDateRangeVN(activePeriod.startDate, activePeriod.endDate)}). Nếu xóa bảng cấu hình, toàn bộ ${data.assignmentCount} ca này trên "Lịch xếp ca" sẽ bị xóa hoàn toàn để tránh ca vô hình. Bạn có chắc chắn muốn xóa không?`,
-          confirmLabel: "Đồng ý xóa bảng và toàn bộ lịch đã xếp",
+          title: "Xác nhận xóa bảng cấu hình ca?",
+          description: data.message || `Hiện có ${data.assignmentCount} lượt xếp ca ở tương lai sẽ bị làm sạch. Các ca đã có nhân viên làm trong quá khứ sẽ được bảo tồn nguyên vẹn trên Lịch xếp ca. Bạn có chắc chắn muốn xóa không?`,
+          confirmLabel: "Đồng ý xóa bảng",
           cancelLabel: "Hủy bỏ",
           tone: "destructive",
         });

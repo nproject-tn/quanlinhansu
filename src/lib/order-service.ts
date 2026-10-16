@@ -1,5 +1,6 @@
 import { prisma } from "@/lib/prisma";
 import type { OrderChannel, OrderStatus, PaymentMethod, PaymentStatus } from "@/generated/prisma/client";
+import { calculateOrderFinancials } from "@/lib/financial-service";
 
 export type CreateOrderItemInput = {
   productId?: string;
@@ -33,7 +34,16 @@ export type CreateOrderInput = {
   
   externalOrderId?: string;
   externalTrackingCode?: string;
+  carrier?: string;
   note?: string;
+  
+  subType?: string; // "MALL" | "STANDARD"
+  taxAmount?: number;
+  platformFee?: number;
+  payoutAmount?: number;
+  refundAmount?: number;
+  returnOrderCode?: string;
+  feeDetails?: any;
   
   items: CreateOrderItemInput[];
 };
@@ -88,7 +98,9 @@ export async function createOrder(input: CreateOrderInput) {
     orderStatus = "DELIVERED",
     externalOrderId,
     externalTrackingCode,
+    carrier,
     note,
+    subType = "STANDARD",
     items,
   } = input;
 
@@ -115,6 +127,27 @@ export async function createOrder(input: CreateOrderInput) {
   });
 
   const finalAmount = Math.max(0, totalAmount - discountAmount + shippingFee);
+
+  // Calculate financials (Doanh thu tiền về, phí sàn, thuế)
+  let taxAmount = input.taxAmount;
+  let platformFee = input.platformFee;
+  let payoutAmount = input.payoutAmount;
+  let feeDetails = input.feeDetails;
+
+  if (payoutAmount === undefined) {
+    const calculated = calculateOrderFinancials({
+      channel,
+      subType,
+      totalAmount,
+      discountAmount,
+      shippingFee,
+      finalAmount,
+    });
+    taxAmount = taxAmount ?? calculated.taxAmount;
+    platformFee = platformFee ?? calculated.platformFee;
+    payoutAmount = calculated.payoutAmount;
+    feeDetails = feeDetails ?? calculated.feeDetails;
+  }
 
   // Execute in transaction
   return await prisma.$transaction(async (tx) => {
@@ -181,6 +214,13 @@ export async function createOrder(input: CreateOrderInput) {
         discountAmount,
         shippingFee,
         finalAmount,
+        taxAmount: taxAmount ?? 0,
+        platformFee: platformFee ?? 0,
+        payoutAmount: payoutAmount ?? 0,
+        refundAmount: input.refundAmount ?? 0,
+        returnOrderCode: input.returnOrderCode || null,
+        carrier: carrier || null,
+        feeDetails: feeDetails || null,
         paymentStatus,
         paymentMethod,
         orderStatus,

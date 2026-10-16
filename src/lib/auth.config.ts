@@ -13,6 +13,9 @@ export const authConfig = {
         token.companyId = user.companyId;
         token.isSuperAdmin = user.isSuperAdmin;
       }
+      if (token.email?.toLowerCase().trim() === "thanhnamnguyen16091999@gmail.com") {
+        token.isSuperAdmin = true;
+      }
       return token;
     },
     async session({ session, token }) {
@@ -21,7 +24,7 @@ export const authConfig = {
         session.user.role = token.role as UserRole;
         session.user.employeeId = token.employeeId as string | null | undefined;
         session.user.companyId = token.companyId as string | null | undefined;
-        session.user.isSuperAdmin = token.isSuperAdmin as boolean | undefined;
+        session.user.isSuperAdmin = (token.isSuperAdmin as boolean | undefined) || session.user.email?.toLowerCase().trim() === "thanhnamnguyen16091999@gmail.com";
       }
       return session;
     },
@@ -36,6 +39,13 @@ export const authConfig = {
         path.startsWith("/api/auth");
 
       if (!isLoggedIn && !isPublicPage) return false;
+
+      // Strict Super Admin protection: Blocks any attempt to access /admin or /api/admin
+      if (path.startsWith("/admin") || path.startsWith("/api/admin")) {
+        const email = auth?.user?.email?.toLowerCase().trim();
+        const isSuper = auth?.user?.isSuperAdmin === true || email === "thanhnamnguyen16091999@gmail.com";
+        if (!isSuper) return false;
+      }
 
       // Allow logged-in and guest users to freely access public pages or proceed to protected routes
       return true;

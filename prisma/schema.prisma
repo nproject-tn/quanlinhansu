@@ -94,12 +94,15 @@ model Company {
   categories               Category[]
   subcategories            Subcategory[]
   products                 Product[]
+  productCollections       ProductCollection[]
   factoryOrders            FactoryOrder[]
   factoryOrderItems        FactoryOrderItem[]
   customers                Customer[]
   orders                   Order[]
   orderItems               OrderItem[]
   ecommerceConnections     EcommerceConnection[]
+  channelFeeConfigs        ChannelFeeConfig[]
+  fixedCostConfig          FixedCostConfig?
   userNotifications        UserNotification[]
   activityLogs             ActivityLog[]
 }
@@ -613,6 +616,7 @@ model Product {
   colorCode      String?      // 2 digits e.g. "05"
   sizeName       String?      // e.g. "L"
   sizeCode       String?      // 2 digits e.g. "03"
+  classificationAttributes Json? // Chi tiết các nhóm phân loại động: [{ groupName: "Màu sắc", optionName: "Đen", code: "01" }, ...]
   
   brandName      String?      // e.g. "Dakblancy"
   brandCode      String?      // 1 letter + 2 digits e.g. "D01"
@@ -620,9 +624,20 @@ model Product {
   sku            String       // e.g. "AB010503"
   barcode        String       // EAN-8 8 digits e.g. "89300121"
   
+  collectionId   String?
+  collection     ProductCollection? @relation(fields: [collectionId], references: [id], onDelete: SetNull)
+  collectionName String?
+  collectionCode String?      // Format: /[Chữ][Số][Số] e.g. "/A01"
+
   unit           String       @default("Cái") // Đơn vị tính
-  costPrice      Float        @default(0)     // Giá nhập
-  sellingPrice   Float        @default(0)     // Giá bán
+  costPrice      Float        @default(0)     // Giá nhập / Giá vốn
+  sellingPrice   Float        @default(0)     // Giá bán niêm yết
+  costType       String       @default("PURCHASED") // MANUFACTURED (Tự sản xuất/gia công) | PURCHASED (Hàng nhập sẵn)
+  costBreakdown  Json?        // Chi tiết chi phí cấu thành { rawMaterialCost, manufacturingCost, shippingCost, packagingCost, otherCost, importPrice }
+  targetMargin   Float?       // Tỷ suất lợi nhuận mong muốn (0.25 = 25%)
+  pricingStrategy String?     @default("MARGIN") // MARGIN (% trên giá bán) | MARKUP (% trên giá vốn)
+  suggestedPrice Float?       @default(0) // Giá bán gợi ý tự động từ đợt đặt hàng NSX + chi phí cố định
+  channelPrices  Json?        // Giá bán theo từng kênh { POS_STORE: number, SHOPEE_STANDARD: number, SHOPEE_MALL: number, ... }
   stockQuantity  Int          @default(0)     // Tồn kho hiện tại
   minStock       Int          @default(5)     // Cảnh báo tồn tối thiểu
   imageUrl       String?
@@ -642,6 +657,25 @@ model Product {
   @@index([companyId, isArchived, name])
   @@index([companyId, sku])
   @@index([companyId, barcode])
+  @@index([companyId, collectionId])
+  @@index([companyId, collectionCode])
+}
+
+model ProductCollection {
+  id          String    @id @default(cuid())
+  companyId   String
+  company     Company   @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  name        String    // Tên Bộ sưu tập / Mùa vụ e.g. "Thu Đông 2026"
+  code        String    // Mã định danh /[Chữ][Số][Số] e.g. "/A01", "/T26"
+  description String?
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+
+  products    Product[]
+
+  @@unique([companyId, name])
+  @@unique([companyId, code])
+  @@index([companyId])
 }
 
 enum FactoryOrderStatus {
@@ -672,6 +706,14 @@ model FactoryOrder {
   orderQuantity      Int                @default(0)
   qcPassedQuantity   Int                @default(0)
   qcFailedQuantity   Int                @default(0)
+  costType           String?            @default("PURCHASED") // PURCHASED (Hàng nhập sẵn) | MANUFACTURED (Tự sản xuất/gia công)
+  costBreakdown      Json?              // { rawMaterialCost, manufacturingCost, shippingCost, packagingCost, otherCost, importPrice }
+  targetMargin       Float?             @default(0.25) // Tỷ suất lợi nhuận kỳ vọng % (e.g. 0.25 = 25%)
+  unitCost           Float?             @default(0) // Đơn vị tiền/cái của lô hàng
+  shippingCost       Float?             @default(0) // Chi phí vận chuyển lô hàng
+  otherCost          Float?             @default(0) // Chi phí khác lô hàng
+  totalCost          Float?             @default(0) // Tổng chi phí lô hàng
+  suggestedPrice     Float?             @default(0) // Giá bán gợi ý tính được cho lô hàng này
   orderDate          String             // YYYY-MM-DD
   expectedDate       String             // YYYY-MM-DD
   receivedDate       String?            // YYYY-MM-DD
@@ -707,6 +749,9 @@ model FactoryOrderItem {
   orderQuantity      Int           @default(0)
   qcPassedQuantity   Int           @default(0)
   qcFailedQuantity   Int           @default(0)
+  unitCost           Float?        @default(0) // Đơn vị tiền/cái cho từng SKU trong lô
+  totalCost          Float?        @default(0) // Tổng chi phí cho từng SKU trong lô
+  suggestedPrice     Float?        @default(0) // Giá bán gợi ý cho từng SKU item trong lô
   
   createdAt          DateTime      @default(now())
   updatedAt          DateTime      @updatedAt
@@ -817,7 +862,15 @@ model Order {
   totalAmount          Float         @default(0) // Tổng tiền hàng
   discountAmount       Float         @default(0) // Giảm giá
   shippingFee          Float         @default(0) // Phí vận chuyển
-  finalAmount          Float         @default(0) // Tổng thực thu
+  finalAmount          Float         @default(0) // Tổng thực thu (GMV)
+  
+  taxAmount            Float         @default(0) // Tổng thuế (GTGT + TNCN)
+  platformFee          Float         @default(0) // Tổng phí sàn
+  payoutAmount         Float         @default(0) // Doanh thu tiền về (Net Payout / Thực nhận ví)
+  refundAmount         Float         @default(0) // Số tiền hoàn trả (nếu có trả hàng/hoàn tiền)
+  returnOrderCode      String?       // Mã đơn trả hàng / Mã yêu cầu hoàn tiền Shopee
+  carrier              String?       // Đơn vị vận chuyển (SPX Express, GHN, ViettelPost...)
+  feeDetails           Json?         // Bóc tách chi tiết từng loại phí { vatTax, personalTax, transactionFee, fixedFee, piShipFee, infrastructureFee, affiliateFee, voucherExtraFee, etc. }
   
   paymentStatus        PaymentStatus @default(UNPAID)
   paymentMethod        PaymentMethod @default(CASH)
@@ -838,6 +891,7 @@ model Order {
   @@index([companyId, orderStatus])
   @@index([companyId, storeId])
   @@index([companyId, employeeId])
+  @@index([companyId, returnOrderCode])
 }
 
 model OrderItem {
@@ -887,6 +941,33 @@ model EcommerceConnection {
   @@index([companyId, platform])
 }
 
+model ChannelFeeConfig {
+  id                  String       @id @default(cuid())
+  companyId           String
+  company             Company      @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  channel             OrderChannel // POS_STORE, SHOPEE, TIKTOK_SHOP, LAZADA, WEBSITE, FACEBOOK, ZALO, MANUAL_OTHER
+  subType             String       @default("STANDARD") // "MALL", "STANDARD"
+  
+  vatRate             Float        @default(0.01)  // 1% Thuế GTGT
+  personalTaxRate     Float        @default(0.005) // 0.5% Thuế TNCN
+  transactionFeeRate  Float        @default(0.06)  // 6% Phí xử lý giao dịch
+  fixedFeeRate        Float        @default(0.16)  // 16% (Thường) hoặc 18% (Mall)
+  affiliateFeeRate    Float        @default(0)     // Hoa hồng tiếp thị liên kết
+  voucherExtraFeeRate Float        @default(0)     // Phí Voucher Extra
+  
+  piShipFee           Float        @default(2700)  // 2,700đ Phí dịch vụ PiShip
+  infrastructureFee   Float        @default(3000)  // 3,000đ Phí Dịch Vụ (hạ tầng)
+  hasPiShip           Boolean      @default(true)  // Có tham gia gói PiShip
+  taxDeductedByPlatform Boolean    @default(true)  // true: Sàn tự trừ thuế (uỷ quyền); false: Nhà bán tự nộp thuế
+  
+  isActive            Boolean      @default(true)
+  createdAt           DateTime     @default(now())
+  updatedAt           DateTime     @updatedAt
+
+  @@unique([companyId, channel, subType])
+  @@index([companyId])
+}
+
 model UserNotification {
   id          String    @id @default(cuid())
   companyId   String
@@ -927,6 +1008,49 @@ model ActivityLog {
   @@index([companyId, createdAt])
   @@index([companyId, module])
   @@index([companyId, userId])
+}
+
+model FixedCostConfig {
+  id                    String   @id @default(cuid())
+  companyId             String   @unique
+  company               Company  @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  
+  rentCost              Float    @default(0) // Tiền thuê mặt bằng / cửa hàng (VNĐ/tháng)
+  payrollCost           Float    @default(0) // Tiền lương nhân sự (VNĐ/tháng)
+  utilitiesCost         Float    @default(0) // Tiền điện nước, internet (VNĐ/tháng)
+  warehouseCost         Float    @default(0) // Tiền thuê kho bãi (VNĐ/tháng)
+  otherCost             Float    @default(0) // Chi phí cố định khác (VNĐ/tháng)
+  
+  estimatedMonthlySales Int      @default(1000) // Sản lượng bán dự kiến hàng tháng (để phân bổ chi phí)
+  
+  notes                 String?
+  updatedAt             DateTime @updatedAt
+  createdAt             DateTime @default(now())
+
+  @@index([companyId])
+}
+
+// ----------------------------------------------------
+// SYSTEM PLATFORM & SUPER ADMIN CONFIGURATION
+// ----------------------------------------------------
+
+model SystemTabConfig {
+  id                    String    @id @default(cuid())
+  tabKey                String    @unique // e.g. "dashboard", "cua-hang", "hang-hoa", "hang-hoa:import", "hang-hoa:products", etc.
+  label                 String    // Tên hiển thị tab
+  group                 String    @default("MAIN") // "MAIN" | "SUB"
+  parentKey             String?   // Tab cha nếu là tab con
+  route                 String?   // Đường dẫn tương ứng
+  status                String    @default("ACTIVE") // "ACTIVE" | "HIDDEN" | "MAINTENANCE"
+  badgeText             String?   // "Đang cập nhật", "Đang bảo trì", "Coming soon", hoặc tự nhập
+  message               String?   // Lời nhắn chi tiết giải thích cho người dùng
+  testerEmails          String[]  @default([]) // Danh sách email của các tester được quyền test tính năng khi ẩn hoặc bảo trì
+  order                 Int       @default(0)
+  createdAt             DateTime  @default(now())
+  updatedAt             DateTime  @updatedAt
+
+  @@index([status])
+  @@index([parentKey])
 }
 
 

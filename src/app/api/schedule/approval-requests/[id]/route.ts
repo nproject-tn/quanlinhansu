@@ -112,9 +112,12 @@ export async function PATCH(
           hours: Number(payload.hours),
         },
       });
-      result = { success: true, message: "Đã duyệt thêm giờ làm thêm" };
+      result = {
+        success: true,
+        message: Number(payload.hours) > 0 ? "Đã duyệt thêm giờ làm thêm (tăng ca)" : "Đã duyệt giảm trừ giờ làm",
+      };
     } catch (e: any) {
-      result = { error: "Không thể thêm giờ làm thêm", status: 500 };
+      result = { error: "Không thể điều chỉnh giờ làm", status: 500 };
     }
   } else if (approvalRequest.actionType === "UPDATE_OVERTIME") {
     const payload = approvalRequest.payload as any;
@@ -123,9 +126,12 @@ export async function PATCH(
         where: { id: payload.id },
         data: { hours: Number(payload.hours) },
       });
-      result = { success: true, message: "Đã duyệt cập nhật giờ làm thêm" };
+      result = {
+        success: true,
+        message: Number(payload.hours) > 0 ? "Đã duyệt cập nhật tăng ca" : "Đã duyệt cập nhật giảm trừ giờ làm",
+      };
     } catch (e: any) {
-      result = { error: "Không thể cập nhật giờ làm thêm", status: 500 };
+      result = { error: "Không thể cập nhật điều chỉnh giờ làm", status: 500 };
     }
   } else if (approvalRequest.actionType === "DELETE_OVERTIME") {
     const payload = approvalRequest.payload as any;
@@ -133,12 +139,12 @@ export async function PATCH(
       await prisma.shiftOvertime.delete({
         where: { id: payload.id },
       });
-      result = { success: true, message: "Đã duyệt xóa giờ làm thêm" };
+      result = { success: true, message: "Đã duyệt xóa điều chỉnh giờ làm" };
     } catch (e: any) {
       if (e.code === 'P2025') {
-        result = { success: true, message: "Giờ làm thêm đã bị xóa trước đó" };
+        result = { success: true, message: "Bản ghi điều chỉnh giờ đã bị xóa trước đó" };
       } else {
-        result = { error: "Không thể xóa giờ làm thêm", status: 500 };
+        result = { error: "Không thể xóa điều chỉnh giờ làm", status: 500 };
       }
     }
   } else {

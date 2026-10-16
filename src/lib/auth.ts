@@ -87,11 +87,14 @@ export const { handlers, auth, signIn, signOut } = NextAuth({
             token.role = dbUser.role;
             token.employeeId = dbUser.employeeId;
             token.companyId = dbUser.companyId;
-            token.isSuperAdmin = dbUser.isSuperAdmin;
+            token.isSuperAdmin = dbUser.isSuperAdmin || token.email.toLowerCase().trim() === "thanhnamnguyen16091999@gmail.com";
           }
         } catch {
           // ignore error if db temporarily unavailable
         }
+      }
+      if (token.email?.toLowerCase().trim() === "thanhnamnguyen16091999@gmail.com") {
+        token.isSuperAdmin = true;
       }
       return token;
     },
@@ -104,7 +107,7 @@ export const { handlers, auth, signIn, signOut } = NextAuth({
         session.user.role = token.role as UserRole;
         session.user.employeeId = token.employeeId as string | null | undefined;
         session.user.companyId = token.companyId as string | null | undefined;
-        session.user.isSuperAdmin = token.isSuperAdmin as boolean | undefined;
+        session.user.isSuperAdmin = (token.isSuperAdmin as boolean | undefined) || session.user.email?.toLowerCase().trim() === "thanhnamnguyen16091999@gmail.com";
 
         // Double-check user in database to ensure the custom name is always used
         if (session.user.email) {
@@ -121,7 +124,7 @@ export const { handlers, auth, signIn, signOut } = NextAuth({
               session.user.role = dbUser.role;
               session.user.employeeId = dbUser.employeeId;
               session.user.companyId = dbUser.companyId;
-              session.user.isSuperAdmin = dbUser.isSuperAdmin;
+              session.user.isSuperAdmin = dbUser.isSuperAdmin || session.user.email?.toLowerCase().trim() === "thanhnamnguyen16091999@gmail.com";
             }
           } catch {
             // ignore

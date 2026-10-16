@@ -83,38 +83,124 @@ export function stringToUniqueLetter(name: string): string {
 }
 
 /**
- * Automatically generates a random unused 2-digit numeric item code (e.g., "01".."99")
+ * Automatically generates a unique 2-character item code (e.g., "01".."99", then "A0".."ZZ")
  * that guarantees no collision exists for the given category & subcategory prefix.
+ * Capacity: Up to 1,296 unique product models per category + subcategory prefix!
  */
 export function getUniqueItemCode(existingSkus: string[], catLet: string, subcatLet: string): string {
   const prefix = `${(catLet || "A").slice(0, 1)}${(subcatLet || "B").slice(0, 1)}`.toUpperCase();
-  const usedNumbers = new Set<number>();
+  const usedCodes = new Set<string>();
 
   for (const sku of existingSkus) {
     if (!sku) continue;
     const clean = sku.trim().toUpperCase();
-    if (clean.startsWith(prefix)) {
-      const numericPart = clean.slice(2, 4);
-      if (/^\d{2}$/.test(numericPart)) {
-        usedNumbers.add(parseInt(numericPart, 10));
+    if (clean.startsWith(prefix) && clean.length >= 4) {
+      const codePart = clean.slice(2, 4);
+      if (/^[A-Z0-9]{2}$/.test(codePart)) {
+        usedCodes.add(codePart);
       }
     }
   }
 
-  // Find unused 2-digit numbers
-  const unused: number[] = [];
+  // 1. Try numeric range "01" to "99" first for clean numbering
+  const unusedNumeric: string[] = [];
   for (let num = 1; num <= 99; num++) {
-    if (!usedNumbers.has(num)) {
-      unused.push(num);
+    const code = String(num).padStart(2, "0");
+    if (!usedCodes.has(code)) {
+      unusedNumeric.push(code);
     }
   }
 
-  if (unused.length > 0) {
-    const randomPick = unused[Math.floor(Math.random() * unused.length)];
-    return String(randomPick).padStart(2, "0");
+  if (unusedNumeric.length > 0) {
+    return unusedNumeric[0]; // sequential picking ensures 01, 02, 03...
   }
 
-  return "01";
+  // 2. If all 99 numbers are exhausted, smoothly expand to Alphanumeric:
+  // "A0".."A9", "AA".."AZ", ..., "Z0".."Z9", "ZA".."ZZ" (up to 1,296 total models)
+  const alphaChars = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
+  for (let i = 0; i < alphaChars.length; i++) {
+    for (let j = 0; j < alphaChars.length; j++) {
+      const code = `${alphaChars[i]}${alphaChars[j]}`;
+      if (!usedCodes.has(code)) {
+        return code;
+      }
+    }
+  }
+
+  return "99";
+}
+
+/**
+ * Dynamic SKU Generator supporting 0 to 3 classification tiers.
+ * Length strictly ranges from 4 to 10 characters:
+ * - 0 groups: 4 characters: [Cat(1)][Subcat(1)][ItemCode(2)] (e.g. "AB01")
+ * - 1 group:  6 characters: [Base(4)][Tier1(2)] (e.g. "AB0102")
+ * - 2 groups: 8 characters: [Base(4)][Tier1(2)][Tier2(2)] (e.g. "AB010203")
+ * - 3 groups: 10 characters: [Base(4)][Tier1(2)][Tier2(2)][Tier3(2)] (e.g. "AB01020301")
+ */
+export function generateDynamicSku(
+  categoryLetter: string,
+  subcategoryLetter: string,
+  itemCode: string,
+  tierCodes: string[] = []
+): string {
+  const cat = (categoryLetter || "A").slice(0, 1).toUpperCase();
+  const subcat = (subcategoryLetter || "B").slice(0, 1).toUpperCase();
+  let item = (itemCode || "01").padStart(2, "0");
+  if (item.length > 2) item = item.slice(-2);
+
+  const base = `${cat}${subcat}${item}`; // exactly 4 chars
+
+  const sanitizedTiers = tierCodes.slice(0, 3).map((code, idx) => {
+    let clean = (code || "").trim();
+    if (!clean) clean = String(idx + 1).padStart(2, "0");
+    if (clean.length > 2) clean = clean.slice(-2);
+    return clean.padStart(2, "0").toUpperCase();
+  });
+
+  return `${base}${sanitizedTiers.join("")}`;
+}
+
+/**
+ * Deterministic or standard 2-digit code for a classification option.
+ * If group is related to color or name is a recognized color -> uses getColorCode.
+ * If group is related to size or name is a recognized size -> uses getSizeCode.
+ * Otherwise, generates 2-digit sequential or hash-based code (01 - 99).
+ */
+export function getClassificationOptionCode(
+  groupName: string,
+  optionName: string,
+  index: number = 0
+): string {
+  const gName = (groupName || "").toLowerCase().trim();
+  const oName = (optionName || "").toLowerCase().trim();
+
+  if (gName.includes("màu") || gName.includes("color")) {
+    return getColorCode(optionName);
+  }
+
+  if (gName.includes("size") || gName.includes("kích") || gName.includes("cỡ")) {
+    return getSizeCode(optionName);
+  }
+
+  if (COMMON_COLOR_CODES[oName]) {
+    return COMMON_COLOR_CODES[oName];
+  }
+
+  const normSize = optionName.trim().toUpperCase().replace(/\s+/g, "");
+  if (SIZE_CODE_MAP[normSize]) {
+    return SIZE_CODE_MAP[normSize];
+  }
+
+  if (index >= 0 && index < 99) {
+    return String(index + 1).padStart(2, "0");
+  }
+
+  let hash = 0;
+  for (let i = 0; i < optionName.length; i++) {
+    hash = (hash * 31 + optionName.charCodeAt(i)) % 99;
+  }
+  return String(hash + 1).padStart(2, "0");
 }
 
 /**
@@ -218,4 +304,27 @@ export function generateBrandCode(brandName?: string | null): { brandName: strin
     brandName: cleanName,
     brandCode: `${firstLetter}01`,
   };
+}
+
+/**
+ * Auto-generates a random Collection / Season Code.
+ * Format: / + 1 Letter + 2 Digits (e.g. "/A01", "/T26", "/X99").
+ * When searching, typing "/" or the code will instantly find collections without colliding with product SKUs.
+ */
+export function generateCollectionCode(existingCodes: string[] = [], preferredLetter?: string): string {
+  const letters = "ABCDEFGHIJKLMNOPQRSTUVWXYZ";
+  const existingSet = new Set(existingCodes.map(c => c.toUpperCase().trim()));
+
+  for (let attempt = 0; attempt < 500; attempt++) {
+    const letter = preferredLetter && /^[A-Za-z]$/.test(preferredLetter)
+      ? preferredLetter.toUpperCase()
+      : letters.charAt(Math.floor(Math.random() * letters.length));
+    const digits = String(Math.floor(Math.random() * 100)).padStart(2, "0");
+    const code = `/${letter}${digits}`;
+    if (!existingSet.has(code)) {
+      return code;
+    }
+  }
+
+  return `/${letters.charAt(Math.floor(Math.random() * letters.length))}${String(Math.floor(Math.random() * 100)).padStart(2, "0")}`;
 }

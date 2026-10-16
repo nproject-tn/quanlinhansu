@@ -115,31 +115,79 @@ body {
   background: #252526;
 }
 
+/* Custom sleek scrollbar for table containers & horizontal scrollable areas */
+.table-scrollbar,
 .hover-scrollbars {
   scrollbar-width: thin;
-  scrollbar-color: transparent transparent;
+  scrollbar-color: rgba(161, 161, 170, 0.5) rgba(0, 0, 0, 0.04);
 }
 
-.hover-scrollbars:hover {
-  scrollbar-color: rgba(100, 116, 139, 0.65) transparent;
+.dark .table-scrollbar,
+.dark .hover-scrollbars {
+  scrollbar-color: rgba(161, 161, 170, 0.5) rgba(255, 255, 255, 0.05);
 }
 
+.table-scrollbar::-webkit-scrollbar,
 .hover-scrollbars::-webkit-scrollbar {
-  width: 10px;
-  height: 10px;
+  width: 8px;
+  height: 8px;
+  -webkit-appearance: none;
 }
 
+.table-scrollbar::-webkit-scrollbar-track,
 .hover-scrollbars::-webkit-scrollbar-track {
-  background: transparent;
+  background: rgba(0, 0, 0, 0.04);
+  border-radius: 999px;
+  margin: 0 4px;
 }
 
+.dark .table-scrollbar::-webkit-scrollbar-track,
+.dark .hover-scrollbars::-webkit-scrollbar-track {
+  background: rgba(255, 255, 255, 0.06);
+  border-radius: 999px;
+  margin: 0 4px;
+}
+
+.table-scrollbar::-webkit-scrollbar-thumb,
 .hover-scrollbars::-webkit-scrollbar-thumb {
   border-radius: 999px;
-  background: transparent;
+  background: rgba(148, 163, 184, 0.55);
+  border: 1.5px solid transparent;
+  background-clip: padding-box;
+  transition: background-color 0.2s ease;
 }
 
+.dark .table-scrollbar::-webkit-scrollbar-thumb,
+.dark .hover-scrollbars::-webkit-scrollbar-thumb {
+  background: rgba(161, 161, 170, 0.5);
+  border: 1.5px solid transparent;
+  background-clip: padding-box;
+}
+
+.table-scrollbar:hover::-webkit-scrollbar-thumb,
+.table-scrollbar-hovered::-webkit-scrollbar-thumb,
 .hover-scrollbars:hover::-webkit-scrollbar-thumb {
-  background: rgba(100, 116, 139, 0.65);
+  background: rgba(100, 116, 139, 0.85);
+  background-clip: padding-box;
+}
+
+.dark .table-scrollbar:hover::-webkit-scrollbar-thumb,
+.dark .table-scrollbar-hovered::-webkit-scrollbar-thumb,
+.dark .hover-scrollbars:hover::-webkit-scrollbar-thumb {
+  background: rgba(212, 212, 216, 0.85);
+  background-clip: padding-box;
+}
+
+.table-scrollbar::-webkit-scrollbar-thumb:hover,
+.hover-scrollbars::-webkit-scrollbar-thumb:hover {
+  background: rgba(71, 85, 105, 1);
+  background-clip: padding-box;
+}
+
+.dark .table-scrollbar::-webkit-scrollbar-thumb:hover,
+.dark .hover-scrollbars::-webkit-scrollbar-thumb:hover {
+  background: #ffffff;
+  background-clip: padding-box;
 }
 
 .toast-liquid {

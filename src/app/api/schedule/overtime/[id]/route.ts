@@ -17,8 +17,12 @@ export async function PUT(request: Request, { params }: Params) {
   const body = await request.json();
   const { hours } = body;
 
-  if (hours == null) {
-    return NextResponse.json({ error: "Missing required fields" }, { status: 400 });
+  const numHours = Number(hours);
+  if (isNaN(numHours) || numHours === 0) {
+    return NextResponse.json({ error: "Số giờ điều chỉnh phải khác 0" }, { status: 400 });
+  }
+  if (numHours < -24 || numHours > 24) {
+    return NextResponse.json({ error: "Số giờ điều chỉnh phải từ -24h đến +24h" }, { status: 400 });
   }
 
   const existing = await prisma.shiftOvertime.findUnique({ where: { id, companyId } });
@@ -30,6 +34,8 @@ export async function PUT(request: Request, { params }: Params) {
     return NextResponse.json({ error: "Bạn không có quyền chỉnh sửa giờ làm thêm trong quá khứ." }, { status: 403 });
   }
 
+  const actionLabel = numHours > 0 ? `cập nhật tăng ca (+${numHours}h)` : `cập nhật giảm trừ giờ làm (${numHours}h)`;
+
   // If SCHEDULER, require approval
   if (session!.user.role === "SCHEDULER") {
     const approvalReq = await createScheduleApprovalRequest({
@@ -38,14 +44,14 @@ export async function PUT(request: Request, { params }: Params) {
       requestedById: session!.user.id,
       payload: { 
         id, 
-        hours, 
+        hours: numHours, 
         employeeId: existing.employeeId, 
         date: existing.date, 
         storeId: existing.storeId, 
         shiftTemplateId: existing.shiftTemplateId 
       } as Prisma.InputJsonValue,
       conflicts: [],
-      message: "Yêu cầu xác nhận cập nhật giờ làm thêm",
+      message: `Yêu cầu xác nhận ${actionLabel}`,
     });
 
     if ("isDuplicate" in approvalReq && approvalReq.isDuplicate) {
@@ -53,7 +59,7 @@ export async function PUT(request: Request, { params }: Params) {
     }
 
     return NextResponse.json(
-      { success: true, pendingApproval: true, message: "Đã gửi yêu cầu xác nhận cập nhật giờ làm thêm" },
+      { success: true, pendingApproval: true, message: `Đã gửi yêu cầu xác nhận ${actionLabel}` },
       { status: 202 }
     );
   }

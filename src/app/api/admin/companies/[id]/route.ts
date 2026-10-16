@@ -1,14 +1,14 @@
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
-import { auth } from "@/lib/auth";
+import { requireSuperAdminSession } from "@/lib/super-admin";
 
 export async function PUT(
   request: Request,
   props: { params: Promise<{ id: string }> }
 ) {
   const params = await props.params;
-  const session = await auth();
-  if (!session?.user?.isSuperAdmin) {
+  const session = await requireSuperAdminSession();
+  if (!session) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
 
@@ -35,8 +35,8 @@ export async function DELETE(
   props: { params: Promise<{ id: string }> }
 ) {
   const params = await props.params;
-  const session = await auth();
-  if (!session?.user?.isSuperAdmin) {
+  const session = await requireSuperAdminSession();
+  if (!session) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
 

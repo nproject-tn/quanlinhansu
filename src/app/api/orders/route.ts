@@ -64,6 +64,8 @@ export async function GET(request: Request) {
         { customerPhone: { contains: q, mode: "insensitive" } },
         { externalOrderId: { contains: q, mode: "insensitive" } },
         { externalTrackingCode: { contains: q, mode: "insensitive" } },
+        { returnOrderCode: { contains: q, mode: "insensitive" } },
+        { carrier: { contains: q, mode: "insensitive" } },
         { items: { some: { sku: { contains: q, mode: "insensitive" } } } },
         { items: { some: { productName: { contains: q, mode: "insensitive" } } } },
       ];
