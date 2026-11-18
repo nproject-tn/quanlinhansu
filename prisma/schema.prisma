@@ -100,6 +100,8 @@ model Company {
   customers                Customer[]
   orders                   Order[]
   orderItems               OrderItem[]
+  promotions               Promotion[]
+  promotionItems           PromotionItem[]
   ecommerceConnections     EcommerceConnection[]
   channelFeeConfigs        ChannelFeeConfig[]
   fixedCostConfig          FixedCostConfig?
@@ -651,6 +653,7 @@ model Product {
   factoryOrders     FactoryOrder[]
   factoryOrderItems FactoryOrderItem[]
   orderItems        OrderItem[]
+  promotionItems    PromotionItem[]
 
   @@unique([companyId, sku])
   @@unique([companyId, barcode])
@@ -1051,6 +1054,62 @@ model SystemTabConfig {
 
   @@index([status])
   @@index([parentKey])
+}
+
+// ----------------------------------------------------
+// PHÂN HỆ KHUYẾN MÃI (DISCOUNTS, COMBOS, ADD-ON DEALS)
+// ----------------------------------------------------
+
+enum PromotionType {
+  DISCOUNT
+  COMBO
+  ADDON_DEAL
+}
+
+model Promotion {
+  id          String        @id @default(cuid())
+  companyId   String
+  company     Company       @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  name        String
+  type        PromotionType
+  subType     String?       // DISCOUNT: "PERCENT" | "AMOUNT"; COMBO: "PERCENT" | "AMOUNT" | "SPECIAL_PRICE"; ADDON_DEAL: "BUY_WITH_DEAL" | "BUY_TO_RECEIVE_GIFT"
+  startDate   DateTime
+  endDate     DateTime
+  isActive    Boolean       @default(true)
+  orderLimit  Int?          @default(10) // Số lượng tối đa một khách được mua (dành cho Combo & Deal sốc)
+  addonLimit  Int?          @default(1)  // Số lượng mua kèm tối đa cho mỗi sản phẩm chính (dành cho Deal sốc)
+  tiers       Json?         // Mức ưu đãi combo: [{ minQuantity: 2, discountPercent?: 10, discountAmount?: 50000, fixedPrice?: 500000 }]
+  description String?
+  items       PromotionItem[]
+  createdAt   DateTime      @default(now())
+  updatedAt   DateTime      @updatedAt
+
+  @@index([companyId, type, isActive])
+  @@index([companyId, startDate, endDate])
+}
+
+model PromotionItem {
+  id             String     @id @default(cuid())
+  companyId      String
+  company        Company    @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  promotionId    String
+  promotion      Promotion  @relation(fields: [promotionId], references: [id], onDelete: Cascade)
+  productId      String
+  product        Product    @relation(fields: [productId], references: [id], onDelete: Cascade)
+  itemType       String     @default("DISCOUNT") // "DISCOUNT" | "COMBO_PRODUCT" | "MAIN" | "ADDON"
+  originalPrice  Float      @default(0)
+  discountType   String?    // "PERCENT" | "AMOUNT"
+  discountValue  Float?     // % hoặc số tiền giảm
+  specialPrice   Float?     // Giá sau giảm (hoặc giá mua kèm ưu đãi, hoặc 0đ nếu quà tặng)
+  promoStock     Int?       // Số lượng sản phẩm khuyến mãi (null = Không giới hạn)
+  purchaseLimit  Int?       // Giới hạn mua tối đa của mỗi khách hàng (null = Không giới hạn)
+  isActive       Boolean    @default(true)
+  createdAt      DateTime   @default(now())
+  updatedAt      DateTime   @updatedAt
+
+  @@unique([promotionId, productId, itemType])
+  @@index([companyId, promotionId])
+  @@index([productId])
 }
 
 

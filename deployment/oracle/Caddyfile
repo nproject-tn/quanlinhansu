@@ -1,0 +1,7 @@
+apexflow.id.vn {
+    reverse_proxy app:3000
+}
+
+doisoat.apexflow.id.vn {
+    reverse_proxy doi_soat_app:3000
+}

@@ -67,7 +67,9 @@
 ### 1.2. Typography & Định dạng
 * Font chữ giao diện: **Inter** / Sans-serif chuẩn hệ điều hành.
 * Font chữ số liệu, mã code: **Monospace** (`font-mono`) cho SKU, Barcode, Mã Lô, Giờ làm việc, Tiền tệ.
-* Tiền tệ: Luôn format phân cách hàng nghìn (ví dụ: `350.000 đ`).
+* Tiền tệ & Số lượng:
+  * Hiển thị tĩnh: Luôn format phân cách hàng nghìn bằng dấu chấm (ví dụ: `350.000 ₫`, `1.000 cái`).
+  * **Nhập liệu trực tiếp (Live Thousand-Separator Input Formatting)**: Tất cả các ô nhập liệu số tiền (VNĐ) và số lượng trên toàn hệ thống (Chi phí cố định, Giá nhập/Giá bán sản phẩm, Đơn đặt NSX, QC kiểm hàng, In tem mã vạch, POS bán hàng, Phí hạ tầng/PiShip...) đều sử dụng `type="text" inputMode="numeric"` kết hợp bộ hàm `formatThousandDots` / `parseThousandDots` / `parseThousandNumber` (`src/lib/utils.ts`). Khi người dùng gõ chữ số đến hàng nghìn (ví dụ gõ `8000` hoặc `8000000`), hệ thống tự động ngắt dấu chấm ngay lập tức (`8.000`, `8.000.000`, `1.000`) giúp dễ nhìn và chống nhầm lẫn số `0`.
 
 ### 1.3. Thành phần Giao diện Chuẩn (Core UI Components)
 * **Pill Badges**: Bo tròn góc (`rounded-full`), viền mỏng (`border`), chữ nhỏ gọn (`text-[11px] font-semibold`).
@@ -346,7 +348,10 @@
       * Cửa hàng đã ngừng hoạt động nhưng có dữ liệu lịch sử trong khoảng thời gian đang xem vẫn hiển thị trên Lịch xếp ca kèm nhãn nhận diện `(Đã ngừng HĐ)`.
       * Ca làm việc đã xoá thuộc về quá khứ hiển thị trên Lịch xếp ca kèm nhãn nhận diện `Lịch sử`.
     * **Cơ chế điều chỉnh/xoá lịch sử thủ công**: Việc xoá hoặc điều chỉnh ca làm trong quá khứ tuyệt đối không được thực hiện gián tiếp thông qua việc xoá cửa hàng hay xoá cấu hình ca. Nếu người dùng muốn sửa đổi hay xoá ca trong quá khứ, bắt buộc phải sang trực tiếp tab **Lịch xếp ca**, thao tác thủ công trên từng ca và phải có quyền chỉnh sửa lịch sử (`EDIT_PAST` hoặc vai trò `ADMIN` / `OWNER`).
-    * **Thu hẹp khoảng ngày bảng cấu hình (Period Date Range Shrinking)**: Khi người dùng chỉnh sửa ngày bắt đầu hoặc kết thúc của bảng cấu hình ca khiến các ca đã xếp rơi ra ngoài phạm vi mới (`PUT /api/shift-config-periods/[id]`), hệ thống kiểm tra và cảnh báo số lượng ca bị mồ côi (`orphanedAssignmentsCount`) kèm danh sách ngày cụ thể bị cắt bỏ. Chỉ khi người dùng xác nhận đồng ý (`confirmDeleteAssignments: true`), hệ thống mới dọn dẹp các ca ngoài phạm vi và cập nhật khoảng ngày mới.
+    * **Thu hẹp khoảng ngày bảng cấu hình (Period Date Range Shrinking)**: Khi người dùng chỉnh sửa ngày bắt đầu hoặc kết thúc của bảng cấu hình ca khiến các ca đã xếp rơi ra ngoài phạm vi mới (`PUT /api/shift-config-periods/[id]`), hệ thống kiểm tra và cảnh báo số lượng ca bị mồ côi (`orphanedAssignmentsCount`) kèm danh sách ngày cụ thể bị cắt bỏ. Chỉ khi người dùng xác nhận đồng ý (`confirmDeleteAssignments: true`), hệ thống mới dọn dẹp các ca ngoài phạm vi, đồng thời tự động xoá triệt để các bản ghi `ShiftOvertime` và `StaffingOverride` nằm ngoài khoảng ngày mới để tránh phát sinh giờ làm thêm mồ côi.
+    * **Đồng bộ tuyệt đối Giờ làm thêm (`ShiftOvertime`) giữa Lịch xếp ca, Bảng Giờ làm thực tế trong tháng và File Excel**:
+      * Mọi thao tác xoá nhân viên khỏi ca / thay thế nhân viên / đổi ca (`assignment-service.ts`), xoá lịch xếp ca (`DELETE /api/schedule`), xoá ca mẫu / bảng cấu hình ca ở tương lai, hoặc chuyển nhân viên sang trạng thái đã nghỉ việc (`DELETE /api/employees/[id]`) đều tự động làm sạch các bản ghi `ShiftOvertime` mồ côi không còn gắn với ca phân công thực tế của nhân viên đó.
+      * Ở tầng đọc dữ liệu (`GET /api/employees/monthly-hours`, `GET /api/schedule`, và `exportScheduleToExcel`), hệ thống đối chiếu chéo để chỉ cộng giờ làm thêm (`ShiftOvertime`) khi nhân viên thực sự có ca phân công (`ShiftAssignment`) tại đúng `(storeId, shiftTemplateId, date)`, đảm bảo số liệu hiển thị đồng nhất 100% ở mọi nơi.
     * **Kiểm soát quyền sửa quá khứ trên Bảng cấu hình ca**: Khi người dùng không có quyền `EDIT_PAST` (`Chỉnh sửa lịch sử ca làm`) thực hiện chỉnh sửa khoảng ngày chạm vào các ngày trước ngày hiện tại (`< today`) và bấm **"Lưu thay đổi"**, bảng chỉnh sửa khoảng ngày lập tức chuyển đổi thành bảng thông báo lỗi chuyên biệt: *"Lưu không thành công vì bạn không có quyền chỉnh sửa bảng cấu hình ca trong quá khứ."* kèm nút **"Đóng"** duy nhất để người dùng đóng bảng.
 * **Quy tắc Định biên & Ngoại lệ**:
   * `StaffingRule`: Số lượng nhân sự tối thiểu của từng ca theo các thứ trong tuần (Thứ 2 -> Chủ Nhật).
@@ -453,7 +458,7 @@
 
 ## 9. PHÂN HỆ 6: HÀNG HÓA, TỒN KHO & ĐƠN ĐẶT NSX
 
-Đường dẫn chính: `/app/[companyId]/hang-hoa` gồm **3 Tab Chuyên biệt**:
+Đường dẫn chính: `/app/[companyId]/hang-hoa` gồm **4 Tab Chuyên biệt**:
 
 ### 9.1. Tab 1: Nhập hàng (Đơn đặt NSX & Lô hàng sản xuất) - `?tab=import`
 * **Mục đích**: Quản lý quy trình từ khi gửi đơn đặt hàng gia công đến xưởng may (NSX), theo dõi tiến độ sản xuất, QC kiểm tra chất lượng tại xưởng, tách lô lỗi và nhập kho chính thức.
@@ -497,19 +502,50 @@
   * **Mã gốc gom cụm theo Màu (Base SKU)**: Lấy 6 ký tự đầu (`VX0106` + `xx`) để phân tách các màu thành từng cụm dòng độc lập trên bảng danh sách.
 * **Thuật toán Sinh mã Barcode EAN-8**:
   * Cấu trúc: `[3 số Mã NSX/Prefix][4 số Thứ tự Sản phẩm][1 số Checksum EAN-8]`.
-* **Cơ chế Thiết lập Giá Khi Tạo Sản Phẩm Mới (Dual Pricing Modes)**:
-  * Modal **"Thêm sản phẩm mới" (`showAddModal`)** trang bị bộ chuyển đổi 2 chế độ:
-    * **Chế độ 1: ✍️ Tự nhập giá ngay (`MANUAL`)**: Người dùng tự nhập Giá vốn cơ sở (VNĐ) và Giá bán dự kiến (VNĐ). Người dùng có thể để trống hoặc bằng 0 nếu chưa muốn định giá ngay.
-    * **Chế độ 2: 🤖 Tự động tính từ đơn NSX (`AUTO_FROM_PO`)**: Khởi tạo giá vốn và giá bán bằng 0 kèm nhãn trạng thái `Chờ đơn NSX định giá`. Khi tạo phiếu đặt NSX (PO) ở Tab Nhập hàng, hệ thống sẽ bóc tách chi phí và tính toán giá bán gợi ý để người dùng 1-click áp dụng.
-  * **Hiển thị Trạng thái Giá Thông Minh trên Bảng Sản Phẩm**:
-    * Đối với cụm sản phẩm chưa có giá bán (hoặc đang chọn tự động tính từ PO), cột Giá bán hiển thị huy hiệu hổ phách: `Chờ đơn NSX định giá`.
-    * Đối với từng biến thể SKU con trong bảng chi tiết (Accordion), hiển thị nhãn `Chờ đơn NSX` thay vì hiển thị số 0 đ.
-* **Quản lý Dòng sản phẩm & Cụm Màu (Grouped by Color Cluster)**:
-  * Khi tạo một sản phẩm có nhiều màu (VD: 3 màu Vàng, Trắng, Đen), hệ thống tự động tách thành **3 cụm dòng độc lập** tương ứng với 3 màu đó.
-  * Tất cả các size trong cùng một cụm màu có **trùng 6 ký tự đầu** (VD: cụm Vàng `VX0106xx`, cụm Trắng `VX0101xx`, cụm Đen `VX0102xx`).
-  * Mỗi cụm hiển thị ảnh đại diện riêng theo màu, nhãn tên màu, số lượng biến thể size của màu đó, khoảng giá bán `Min - Max`.
-  * Click vào dòng để mở rộng (Accordion) xem bảng chi tiết từng size (S, M, L, XL) với mã SKU chính xác 8 ký tự.
-  * **Sửa / Xóa theo Cụm Màu**: Cho phép chỉnh sửa hoặc xóa nhanh toàn bộ các biến thể của riêng cụm màu đó hoặc xóa toàn bộ dòng sản phẩm.
+* **Cơ chế Thiết lập Giá Khi Tạo/Sửa Sản Phẩm & Định Giá Tự Động Các Kênh Từ Giá Nhập Dự Kiến**:
+  * Modal **"Thêm sản phẩm mới" (`showAddModal`)**, **"Sửa dòng sản phẩm" (`editingGroup`)** và **"Sửa biến thể" (`editingVariant`)**:
+    * **Chế độ 1: ✍️ Tự nhập giá ngay (`MANUAL`)**:
+      * Khi người dùng điền **Giá nhập cơ sở (`costPrice > 0`)** ngay lúc tạo sản phẩm hoặc cập nhật giá nhập sau khi thêm sản phẩm (dù chưa thêm tồn kho hay tạo đơn nhập hàng NSX), hệ thống lập tức tính toán tự động giá bán gợi ý cho các kênh thông qua `computeEstimatedChannelPricing` kết hợp cấu hình trực tiếp từ `FixedCostConfig` (`/api/finance/fixed-costs`) và `ChannelFeeConfig` (`/api/channel-fee-configs`):
+        * **🏪 Cửa hàng (POS) & Website**: Cộng chi phí vận hành cố định phân bổ trên mỗi sản phẩm (`unitFixedCost = totalMonthlyFixedCost / expectedMonthlyUnits`) và chia cho mẫu số có tính cả **Thuế POS/Web** (mặc định `1.5%` gồm `1%` VAT + `0.5%` TNCN, người dùng có thể tùy chỉnh ở tab *Thuế & Phí Sàn*) cùng biên lợi nhuận ròng kỳ vọng (`targetMargin`, mặc định `30%`), làm tròn lên 1.000đ:
+          $$\text{Giá POS/Web} = \left\lceil \frac{\text{Giá nhập} + \text{Chi phí cố định/cái}}{1 - (\text{Thuế POS/Web} + \text{Lợi nhuận kỳ vọng})} \times \frac{1}{1000} \right\rceil \times 1000$$
+          Đảm bảo sau khi trừ chi phí vận hành và đóng thuế hộ kinh doanh, lợi nhuận ròng thực nhận vẫn đạt đúng `30%`!
+        * **🛒 Sàn Shopee**: Tự động bù tỷ lệ phí sàn + thanh toán + thuế (`shopeeRate`, mặc định `23.5%`) + phí hạ tầng/PiShip (`5.700đ`) và biên lợi nhuận kỳ vọng.
+        * **🎵 TikTok Shop**: Tự động bù tỷ lệ phí sàn + thuế (`tiktokRate`, mặc định `16.5%`) + phí hạ tầng (`3.000đ`) và biên lợi nhuận kỳ vọng.
+        * **Tự động cập nhật đồng loạt toàn bộ sản phẩm khi thay đổi Chi phí cố định hoặc Thuế**: Khi người dùng lưu thay đổi tại **Cấu hình Chi phí vận hành cố định** (`POST /api/finance/fixed-costs`) hoặc **Cấu hình Thuế & Phí sàn** (`PUT /api/channel-fee-configs`), hệ thống tự động tính toán lại và cập nhật `suggestedPrice` + `channelPrices` cho toàn bộ sản phẩm hiện có trong CSDL (`costPrice > 0`), đồng thời giao diện danh sách sản phẩm hiển thị ngay mức giá gợi ý mới kèm nút **`✓ Dùng giá này`** nếu chênh lệch với giá đang bán.
+      * Hiển thị bảng gợi ý giá trực quan ngay trong modal với các nút 1-click (`Dùng làm giá bán chính`, `Dùng giá Shopee`, `Dùng giá TikTok`), đồng thời tự động lưu `suggestedPrice` và `channelPrices` vào CSDL.
+      * **Định giá Riêng cho từng Phân loại / Biến thể trong cùng Sản phẩm (`Per-Classification / Per-Variant Pricing`)**:
+        * **Tại Modal Thêm sản phẩm mới (`showAddModal`)**: Trong *Bảng xem trước biến thể SKU*, khi sản phẩm có từ 2 biến thể trở lên, hệ thống cung cấp cột **Giá nhập riêng (VNĐ)** và **Giá bán riêng / Gợi ý** cho từng tổ hợp phân loại (ví dụ: `Unseal: 240.000đ -> 320.000đ`, `Newseal: 280.000đ -> 374.000đ`). Nếu để trống, biến thể tự động kế thừa Giá nhập cơ sở và Giá bán chung. Khi nhập Giá nhập riêng, hệ thống tự động tính ngay Giá bán gợi ý POS/Web và Sàn TMĐT riêng cho phân loại đó và gửi `variantPrices` lên `POST /api/products`.
+        * **Tại Modal Sửa cụm SKU (`editingGroup`)**: Hiển thị bảng *Giá nhập & Giá bán riêng theo từng phân loại*, cho phép điều chỉnh giá nhập/giá bán của từng biến thể độc lập (kèm gợi ý giá POS tự động theo từng dòng) mà không làm ghi đè giá của các biến thể khác trong cụm khi lưu qua `PUT /api/products/batch-update` (`variantPricing`).
+        * **Tại Modal Sửa biến thể đơn lẻ (`editingVariant`)**: Khi người dùng thay đổi Giá nhập cơ sở của biến thể, nếu Giá bán chính thức đang để trống hoặc đang khớp với mức giá gợi ý cũ, hệ thống tự động cập nhật Giá bán chính thức theo mức giá gợi ý mới tương ứng.
+    * **Chế độ 2: 🤖 Tự động tính từ đơn NSX (`AUTO_FROM_PO`)**: Khởi tạo giá vốn và giá bán bằng 0 kèm nhãn trạng thái `Chờ đơn NSX định giá`.
+  * **Hiển thị Trạng thái Giá & Khoảng Giá Theo Biến Thể trên Bảng Sản Phẩm**:
+    * **Khoảng Giá nhập (`minCost - maxCost`) & Khoảng Giá bán (`minPrice - maxPrice`)**: Khi các phân loại trong cùng một cụm sản phẩm có giá nhập hoặc giá bán khác nhau (ví dụ `Unseal: 240.000 đ`, `Newseal: 280.000 đ`), dòng cụm sản phẩm cha hiển thị chính xác khoảng giá `240.000 - 280.000 đ` và khoảng giá bán / gợi ý `320.000 - 374.000 đ`.
+    * **Áp dụng Giá gợi ý thông minh theo từng Biến thể (`handleQuickApplySuggestedPrice`)**: Khi bấm nút **`✓ Dùng giá này`** trên dòng cụm sản phẩm cha, hệ thống tự động áp dụng mức giá bán gợi ý riêng của từng biến thể dựa trên chính giá nhập của biến thể đó (không lấy giá của biến thể đầu tiên đè lên toàn bộ cụm).
+    * Nếu sản phẩm chưa nhập giá bán chính thức (`sellingPrice === 0`) nhưng **đã có giá nhập cơ sở (`costPrice > 0`)**, cột Giá bán không còn hiển thị số `0` kèm `Chờ đơn NSX định giá` nữa mà hiển thị huy hiệu `✨ Đã có gợi ý giá từ giá nhập`, kèm chip **`💡 POS/Web: ... đ`** (có nút **`✓ Dùng giá này`** 1-click) và chip **`🛒 Sàn TMĐT: ... đ`**.
+    * Chỉ khi cả `costPrice === 0` và `sellingPrice === 0` mới hiển thị nhãn `Chờ đơn NSX định giá`.
+  * **Cảnh báo Biến động Giá Khi Nhập Hàng Thực Tế (`poPriceVarianceAlerts`)**:
+    * Khi người dùng tạo Phiếu đặt NSX (`POST /api/factory-orders`) và điền giá nhập thực tế, hệ thống tự động đối chiếu đơn giá vốn thực tế (`itemUnitCost`) với giá nhập cơ sở ban đầu (`prod.costPrice`).
+    * Nếu chênh lệch lớn ($\ge 5\%$ hoặc $\ge 15.000\text{ ₫}$):
+      1. Lưu lịch sử đối chiếu vào `costBreakdown` (`previousEstimatedCost`, `actualImportCost`, `costVarianceAmount`, `costVariancePercent`, `hasCostVarianceAlert: true`).
+      2. Hiển thị ngay **Modal Cảnh báo Chênh lệch Giá nhập thực tế** liệt kê chi tiết từng biến thể SKU: Giá nhập cơ sở cũ, Giá nhập thực tế mới, Mức chênh lệch (`+/- %` và `VNĐ`), Giá bán gợi ý mới cho POS/Web và Sàn TMĐT, kèm nút 1-click **`Áp dụng ngay Giá bán POS/Web mới`**.
+      3. Trên bảng danh sách ở Tab Sản phẩm, hiển thị huy hiệu cảnh báo màu đỏ bên dưới cột Giá nhập (`⚠️ +X% (Dự kiến: ...đ)`) và làm nổi bật nút cập nhật giá mới cho đến khi người dùng xác nhận áp dụng.
+* **Quản lý Dòng sản phẩm & Cụm Phân loại Động (Grouped by Tier 1 Classification Cluster)**:
+  * Khi tạo một sản phẩm có nhiều lựa chọn ở Nhóm phân loại 1 (VD: 3 màu Vàng, Trắng, Đen hoặc các Nhân vật khác nhau), hệ thống tự động tách thành **các cụm dòng độc lập** tương ứng.
+  * Tất cả các biến thể trong cùng một cụm có **trùng 6 ký tự đầu** (VD: cụm `VX0106xx`, `VX0101xx`).
+  * **Hiển thị Nhãn Phân Loại Động (`Dynamic Classification Tier Labels`)**:
+    * Hệ thống tự động trích xuất tên nhóm phân loại từ `classificationAttributes` của sản phẩm (`tier1Label`, `tier2Label`) thông qua hàm `getProductTierLabels` để hiển thị động thay vì cố định chữ "Màu sắc" và "Size".
+    * Ví dụ khi người dùng đặt tên Nhóm 1 là **Nhân vật** và Nhóm 2 là **Tình trạng**:
+      * Huy hiệu trên dòng sản phẩm chính hiển thị: `Nhân vật: Boundary (13)` và dòng phụ hiển thị: `2 tình trạng (Unseal, Newseal)`.
+      * Khi mở rộng bảng chi tiết biến thể SKU (Accordion) ở cả **Tab Sản phẩm** và **Tab Tồn kho**, tiêu đề cột tự động hiển thị **`NHÂN VẬT`** và **`TÌNH TRẠNG`**.
+      * Trong các hộp thoại **Sửa cụm SKU (`editingGroup`)**, **Sửa biến thể (`editingVariant`)**, **Tạo đơn đặt xưởng PO** và **Ô tìm kiếm sản phẩm (`ProductSearchCombobox`)**, toàn bộ nhãn trường nhập liệu và badge đều tự động hiển thị đúng tên nhóm phân loại người dùng đã đặt (chỉ fallback về `"Màu sắc"` / `"Màu"` và `"Size"` đối với sản phẩm cũ không có `classificationAttributes`).
+      * Khi cập nhật biến thể hoặc thêm biến thể mới trong cụm (`PUT /api/products/[id]` và `PUT /api/products/batch-update`), hệ thống tự động bảo toàn tên nhóm phân loại trong `classificationAttributes` và tính mã SKU động chuẩn xác.
+  * Click vào dòng để mở rộng (Accordion) xem bảng chi tiết từng biến thể với mã SKU chính xác.
+  * **Tải và Lưu Vĩnh viễn Ảnh Minh họa Cụm Sản phẩm (`handleUploadGroupImage`)**:
+    * Trên từng dòng cụm sản phẩm ở cả **Tab Sản phẩm** và **Tab Tồn kho**, khi rê chuột vào ô ảnh đại diện và chọn **`Đổi ảnh`**, hệ thống:
+      1. Hiển thị ngay lập tức bản xem trước (optimistic preview) để giao diện phản hồi tức thì.
+      2. Tải ảnh lên endpoint `POST /api/upload/s3` để tự động nén và chuyển đổi sang định dạng **WebP (`256x256`, chất lượng 80%)** qua thư viện `sharp` và lưu trữ vào `/uploads/logos/...` (hoặc S3 Object Storage).
+      3. Tự động gọi `PUT /api/products/batch-update` để lưu trường `imageUrl` vào cơ sở dữ liệu cho toàn bộ các biến thể thuộc cụm sản phẩm đó (`categoryId`, `subcategoryId`, `itemCode`, `colorCode`), đảm bảo khi tải lại trang (`F5`) hình ảnh luôn hiển thị bền vững và đồng bộ giữa Tab Sản phẩm và Tab Tồn kho.
+  * **Sửa / Xóa theo Cụm**: Cho phép chỉnh sửa hoặc xóa nhanh toàn bộ các biến thể của riêng cụm đó hoặc xóa toàn bộ dòng sản phẩm.
 
 ### 9.3. Tab 3: Tồn kho (Live Inventory & Sổ kho) - `?tab=inventory`
 * **Mục đích**: Kiểm soát số lượng hàng tồn kho thực tế của từng mã SKU và theo dõi hàng sắp về từ các đơn xưởng PO.
@@ -523,7 +559,50 @@
   * Cảnh báo tồn kho dưới mức an toàn (`minStock` $\le 5$ hoặc hết hàng $= 0$).
   * Thanh tìm kiếm quét nhanh mã vạch Barcode EAN-8 hoặc mã SKU để tra cứu tức thì.
 
-### 9.4. Quản lý Bộ sưu tập / Mùa vụ (Product Collections & Seasons)
+### 9.4. Tab 4: Khuyến mãi & Chương trình Ưu đãi (Flash Sale, Combo, Mua kèm Deal Sốc & Quà tặng) - `?tab=promotions`
+* **Mục đích**: Quản lý tập trung các chiến dịch khuyến mãi bán hàng, bao gồm 3 loại hình khuyến mãi chủ chốt:
+  1. **Chương trình giảm giá (Product Discount / Flash Sale)**: Giảm giá trực tiếp theo % hoặc theo số tiền cố định trên từng sản phẩm hoặc biến thể độc lập.
+  2. **Combo khuyến mãi (Bundle Deal)**: Mua kết hợp nhiều sản phẩm trong danh mục combo để hưởng chiết khấu ưu đãi bậc thang theo số lượng (% giảm, số tiền giảm hoặc đồng giá combo cố định).
+  3. **Mua kèm deal sốc (Add-on Deal) & Mua để nhận quà (Free Gift)**: Khi khách mua sản phẩm chính sẽ được mở khóa mua kèm sản phẩm phụ với giá sốc hoặc được tặng quà miễn phí (0đ).
+* **Kiến trúc CSDL Multi-Tenant (`Promotion` & `PromotionItem`)**:
+  * Bảng `Promotion`: `id`, `companyId`, `name`, `type` (`DISCOUNT`, `COMBO`, `ADDON_DEAL`), `subType`, `startDate`, `endDate`, `isActive`, `orderLimit`, `addonLimit`, `tiers` (JSON lưu các bậc ưu đãi combo), `description`.
+  * Bảng `PromotionItem`: `id`, `companyId`, `promotionId`, `productId`, `itemType` (`DISCOUNT`, `COMBO_PRODUCT`, `MAIN`, `ADDON`), `originalPrice`, `discountType`, `discountValue`, `specialPrice`, `promoStock`, `purchaseLimit`, `isActive`.
+  * Ràng buộc cách ly dữ liệu: `companyId` bắt buộc trên mọi bản ghi, `onDelete: Cascade` và đánh chỉ mục `@@index([companyId])`.
+* **Giao diện & Tính năng Chi tiết 3 Phân hệ Khuyến mãi**:
+  1. **Chương trình giảm giá (`DiscountCampaignForm`)**:
+     * **Thông tin cơ bản**: Tên chương trình, thời gian bắt đầu và kết thúc (datetime-local).
+     * **Thiết lập hàng loạt**: Cho phép chọn nhiều sản phẩm cùng lúc để áp dụng nhanh % giảm giá (`%GIẢM`), số lượng khuyến mãi (không giới hạn hoặc nhập số lượng), giới hạn mua tối đa của mỗi khách hàng, hoặc xóa hàng loạt.
+     * **Bảng sản phẩm phân nhóm theo Cụm dòng cha (Parent Grouping)**: Gom nhóm các biến thể theo dòng sản phẩm cha (hiển thị ảnh, tên cụm, tổng số biến thể, checkbox chọn cả cụm, nút xóa cụm).
+     * **Biến thể SKU con**:
+       * Hiển thị Tên biến thể, Mã SKU, nhãn `Bán hết` nếu kho $= 0$.
+       * Cột Giá gốc (VNĐ).
+       * Cột Giá sau giảm (VNĐ, tự ngắt dấu chấm hàng nghìn `formatThousandDots`): Khi sửa giá sau giảm, hệ thống tự động tính ngược lại % giảm giá: $\text{discountPercent} = \text{round}\left((1 - \frac{\text{Giá sau giảm}}{\text{Giá gốc}}) \times 100\right)$.
+       * Cột Giảm giá (`%GIẢM`): Có nhãn `HOẶC` giữa 2 phương thức. Khi sửa % giảm giá, hệ thống tự động tính lại Giá sau giảm: $\text{Giá sau giảm} = \text{round}\left(\text{Giá gốc} \times (1 - \frac{\text{discountPercent}}{100})\right)$.
+       * Kho hàng hiện tại.
+       * Cột Số lượng sản phẩm khuyến mãi & Cột Giới hạn đặt hàng (Không giới hạn hoặc tùy chọn số).
+       * Công tắc Bật/Tắt hoạt động độc lập theo từng biến thể.
+  2. **Combo khuyến mãi (`ComboCampaignForm`)**:
+     * **Thông tin cơ bản**: Tên Combo (tối đa 25 ký tự, đếm ký tự `0/25`, phụ đề *"Tên của Combo Khuyến Mãi này sẽ không được hiển thị cho người mua"*), thời gian bắt đầu và kết thúc.
+     * **3 Hình thức Combo**:
+       * **Giảm giá theo %**: Cấu hình các mức ưu đãi bậc thang: Mức 1: "Mua $X$ sản phẩm để được giảm $Y\%$", Mức 2: "Mua $X+1$ sản phẩm để được giảm $Y+N\%$ (kèm hướng dẫn *"Cần giảm nhiều hơn hoặc bằng $Y\%$")*, nút `+ Thêm mức ưu đãi`, nút xóa từng mức.
+       * **Giảm giá theo số tiền**: "Mua $X$ sản phẩm để được giảm $Z$ đ" (có ngắt dấu chấm hàng nghìn).
+       * **Giảm giá đặc biệt (Đồng giá Combo)**: "Mua $X$ sản phẩm với giá $P$ đ".
+     * **Giới hạn đặt hàng**: Số lượng combo tối đa một khách hàng được đặt (mặc định 10).
+     * **Bản xem trước Phone Mockup**: Khung điện thoại mô phỏng trực quan nhãn khuyến mãi *Bundle Deal* hiển thị cho khách hàng.
+     * **Danh sách Sản phẩm trong Combo**: Nút `+ Thêm sản phẩm`, thanh thao tác hàng loạt (*Bật hàng loạt*, *Tắt hàng loạt*, *Xóa hàng loạt*), bảng sản phẩm hiển thị ảnh, tên, SKU, giá gốc, tồn kho, công tắc Bật/Tắt và nút xóa.
+  3. **Mua kèm deal sốc & Mua để nhận quà (`AddonDealForm`)**:
+     * **2 Tab lựa chọn loại deal**: `[ Mua Kèm Deal Sốc ]` và `[ Mua Để Nhận Quà ]`.
+     * **Thông tin cơ bản**: Tên Deal Sốc (tối đa 50 ký tự), thời gian áp dụng, giới hạn số lượng mua kèm trên mỗi sản phẩm chính (mặc định 1).
+     * **Phần 1 - Sản phẩm chính**: Nút `+ Thêm sản phẩm chính`, bảng danh sách sản phẩm chính kích hoạt ưu đãi.
+     * **Phần 2 - Sản phẩm mua kèm / Quà tặng**: Nút `+ Thêm sản phẩm mua kèm / quà tặng`. Nếu là deal sốc, cho phép nhập Giá mua kèm ưu đãi (VNĐ); nếu là Quà tặng, cố định mức giá $0$ đ (Miễn phí).
+  4. **Trung tâm quản trị Khuyến mãi (`PromotionsManager`)**:
+     * Thanh tab phân loại: *Tất cả*, *Chương trình giảm giá*, *Combo khuyến mãi*, *Mua kèm deal sốc*.
+     * Bộ lọc trạng thái: *Tất cả*, *Đang diễn ra* (huy hiệu xanh lá), *Sắp diễn ra* (huy hiệu xanh dương), *Tạm dừng* (huy hiệu hổ phách), *Đã kết thúc* (huy hiệu xám).
+     * Ô tìm kiếm theo tên chương trình, mã SKU, tên sản phẩm.
+     * Nút dropdown `+ Tạo chương trình khuyến mãi` mở trực tiếp form tạo tương ứng.
+     * Bảng danh sách với công tắc Bật/Tắt nhanh (`PATCH /api/promotions/[id]`), nút Chỉnh sửa (mở form với đầy đủ dữ liệu cũ), và nút Xóa (`DELETE /api/promotions/[id]`).
+
+### 9.5. Quản lý Bộ sưu tập / Mùa vụ (Product Collections & Seasons)
 * **Mục đích**: Phân loại và gom nhóm sản phẩm theo các chiến dịch ra mắt, mùa vụ kinh doanh (ví dụ: "Thu Đông 2026", "Summer Vibes", "Xuân Hè", "Đồ ngủ mặc nhà"...).
 * **Quy tắc Mã định danh Thông minh `/[Chữ][Số][Số]` (Smart Collection Code)**:
   * Cấu trúc: Bắt đầu bằng dấu `/`, tiếp theo là 1 chữ cái in hoa ngẫu nhiên (`A-Z`) và 2 chữ số ngẫu nhiên (`00-99`) (ví dụ: `/A01`, `/B42`, `/T26`, `/X99`).
@@ -536,7 +615,7 @@
   * **Bộ lọc Toolbar**: Dropdown lọc theo BST `-- Tất cả bộ sưu tập --` song song với bộ lọc Chủng loại trong Tab Sản phẩm.
   * **Hiển thị Badge**: Hiển thị badge BST đẹp mắt dạng `[/A01] Thu Đông 2026` ngay dưới tên dòng sản phẩm ở cả Tab Sản phẩm và Tab Tồn kho.
 
-### 9.5. Công Cụ Định Giá Bán Tự Động & Bóc Tách Chi Phí Đa Kênh (Smart Product Pricing Engine)
+### 9.6. Công Cụ Định Giá Bán Tự Động & Bóc Tách Chi Phí Đa Kênh (Smart Product Pricing Engine)
 * **Mục đích**: Tự động tính toán mức giá bán niêm yết tối ưu cho từng kênh phân phối (Sàn TMĐT Shopee, TikTok Shop, Lazada vs Ngoại sàn POS Cửa hàng, Website, Facebook, Zalo) dựa trên cấu trúc bóc tách chi phí thực tế và % lợi nhuận mong muốn, đồng thời bảo đảm giá niêm yết ổn định không bị thay đổi liên tục khi giá nhập qua các lô hàng khác nhau có biến động.
 * **1. Phân loại Cấu thành Chi phí (Cost Breakdown Structure)**:
   * **Sản phẩm Tự sản xuất / Gia công (`MANUFACTURED`)**:

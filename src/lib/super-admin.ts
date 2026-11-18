@@ -93,12 +93,21 @@ export const SYSTEM_DEFAULT_TABS: SystemTabItemDef[] = [
     order: 6,
   },
   {
+    tabKey: "hang-hoa:promotions",
+    label: "Khuyến mãi",
+    group: "SUB",
+    parentKey: "hang-hoa",
+    route: "/app/hang-hoa?tab=promotions",
+    defaultStatus: "ACTIVE",
+    order: 7,
+  },
+  {
     tabKey: "don-hang",
     label: "Đơn hàng",
     group: "MAIN",
     route: "/app/don-hang",
     defaultStatus: "ACTIVE",
-    order: 7,
+    order: 8,
   },
   {
     tabKey: "tai-chinh",
@@ -106,7 +115,7 @@ export const SYSTEM_DEFAULT_TABS: SystemTabItemDef[] = [
     group: "MAIN",
     route: "/app/tai-chinh",
     defaultStatus: "ACTIVE",
-    order: 8,
+    order: 9,
   },
   {
     tabKey: "tai-chinh:doanh-thu",
@@ -115,7 +124,7 @@ export const SYSTEM_DEFAULT_TABS: SystemTabItemDef[] = [
     parentKey: "tai-chinh",
     route: "/app/tai-chinh?tab=doanh-thu",
     defaultStatus: "ACTIVE",
-    order: 9,
+    order: 10,
   },
   {
     tabKey: "tai-chinh:chi-phi",
@@ -124,7 +133,7 @@ export const SYSTEM_DEFAULT_TABS: SystemTabItemDef[] = [
     parentKey: "tai-chinh",
     route: "/app/tai-chinh?tab=chi-phi",
     defaultStatus: "ACTIVE",
-    order: 10,
+    order: 11,
   },
   {
     tabKey: "tai-chinh:thue",
@@ -133,7 +142,7 @@ export const SYSTEM_DEFAULT_TABS: SystemTabItemDef[] = [
     parentKey: "tai-chinh",
     route: "/app/tai-chinh?tab=thue",
     defaultStatus: "ACTIVE",
-    order: 11,
+    order: 12,
   },
   {
     tabKey: "nhan-vien",
@@ -141,7 +150,7 @@ export const SYSTEM_DEFAULT_TABS: SystemTabItemDef[] = [
     group: "MAIN",
     route: "/app/nhan-vien",
     defaultStatus: "ACTIVE",
-    order: 12,
+    order: 13,
   },
   {
     tabKey: "cau-hinh-ca",
@@ -149,7 +158,7 @@ export const SYSTEM_DEFAULT_TABS: SystemTabItemDef[] = [
     group: "MAIN",
     route: "/app/cau-hinh-ca",
     defaultStatus: "ACTIVE",
-    order: 13,
+    order: 14,
   },
   {
     tabKey: "lich-xep-ca",
@@ -157,7 +166,7 @@ export const SYSTEM_DEFAULT_TABS: SystemTabItemDef[] = [
     group: "MAIN",
     route: "/app/lich-xep-ca",
     defaultStatus: "ACTIVE",
-    order: 14,
+    order: 15,
   },
   {
     tabKey: "cai-dat",
@@ -165,7 +174,7 @@ export const SYSTEM_DEFAULT_TABS: SystemTabItemDef[] = [
     group: "MAIN",
     route: "/app/cai-dat",
     defaultStatus: "ACTIVE",
-    order: 15,
+    order: 16,
   },
   {
     tabKey: "ban-hang",
@@ -173,6 +182,6 @@ export const SYSTEM_DEFAULT_TABS: SystemTabItemDef[] = [
     group: "MAIN",
     route: "/app/ban-hang",
     defaultStatus: "ACTIVE",
-    order: 16,
+    order: 17,
   },
 ];

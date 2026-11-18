@@ -5,6 +5,7 @@ import { createPortal } from "react-dom";
 import QRCode from "qrcode";
 import { Button } from "@/components/ui/button";
 import { Printer, X, Tag, SlidersHorizontal, RotateCcw, Check } from "lucide-react";
+import { formatThousandDots, parseThousandNumber } from "@/lib/utils";
 
 type ProductTagProps = {
   product: {
@@ -172,6 +173,7 @@ function formatMadeIn(country?: string | null) {
 export function ProductTagPrintModal({ product, isOpen, onClose, onPrinted }: ProductTagProps) {
   const [qrUrl, setQrUrl] = useState<string>("");
   const [quantity, setQuantity] = useState<number>(1);
+  const [quantityStr, setQuantityStr] = useState<string>("1");
   const [mounted, setMounted] = useState(false);
 
   // Tag Customization State
@@ -541,12 +543,24 @@ export function ProductTagPrintModal({ product, isOpen, onClose, onPrinted }: Pr
             <label className="font-bold text-slate-700 dark:text-neutral-200">Số lượng tem cần in:</label>
             <div className="flex items-center gap-2">
               <input
-                type="number"
-                min={1}
-                max={100}
-                value={quantity}
-                onChange={(e) => setQuantity(Math.max(1, parseInt(e.target.value) || 1))}
-                className="w-16 h-8 px-2 border border-slate-200 dark:border-neutral-600 rounded-lg text-center font-bold text-indigo-600 dark:text-indigo-400 bg-white dark:bg-[#18181B]"
+                type="text"
+                inputMode="numeric"
+                value={formatThousandDots(quantityStr)}
+                onChange={(e) => {
+                  const raw = e.target.value.replace(/\D/g, "");
+                  setQuantityStr(raw);
+                  const num = parseInt(raw, 10);
+                  if (!isNaN(num) && num > 0) {
+                    setQuantity(num);
+                  }
+                }}
+                onBlur={() => {
+                  const num = parseInt(quantityStr, 10);
+                  const valid = isNaN(num) || num <= 0 ? 1 : num;
+                  setQuantityStr(String(valid));
+                  setQuantity(valid);
+                }}
+                className="w-20 h-8 px-2 border border-slate-200 dark:border-neutral-600 rounded-lg text-center font-mono font-bold text-indigo-600 dark:text-indigo-400 bg-white dark:bg-[#18181B]"
               />
               <span className="text-slate-500 dark:text-neutral-400 font-medium">tem</span>
             </div>

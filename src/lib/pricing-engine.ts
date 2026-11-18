@@ -163,8 +163,8 @@ export function calculateSellingPrice(input: PricingCalculationInput): PriceCalc
       DEFAULT_FEE_CONFIGS.find((c) => c.channel === channel) || {
         channel,
         subType,
-        vatRate: channel === "POS_STORE" || channel === "WEBSITE" || channel === "FACEBOOK" || channel === "ZALO" ? 0 : 0.01,
-        personalTaxRate: channel === "POS_STORE" || channel === "WEBSITE" || channel === "FACEBOOK" || channel === "ZALO" ? 0 : 0.005,
+        vatRate: 0.01,
+        personalTaxRate: 0.005,
         transactionFeeRate: channel === "SHOPEE" ? 0.06 : channel === "TIKTOK_SHOP" ? 0.05 : 0,
         fixedFeeRate: channel === "SHOPEE" ? (subType === "MALL" ? 0.18 : 0.16) : channel === "TIKTOK_SHOP" ? 0.10 : 0,
         affiliateFeeRate: 0,

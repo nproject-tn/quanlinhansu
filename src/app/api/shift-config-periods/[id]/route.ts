@@ -123,7 +123,7 @@ export async function PUT(request: Request, { params }: Params) {
     );
   }
 
-  // Nếu người dùng đã đồng ý xoá các ca rơi ra ngoài khoảng ngày mới
+  // Nếu người dùng đã đồng ý xoá các ca rơi ra ngoài khoảng ngày mới (hoặc không có ca phân công nhưng có thể còn sót overtime / override ngoài khoảng ngày mới)
   if (orphanedAssignmentsCount > 0 && confirmDeleteAssignments) {
     await prisma.shiftAssignment.deleteMany({
       where: {
@@ -135,18 +135,29 @@ export async function PUT(request: Request, { params }: Params) {
         ],
       },
     });
-
-    await prisma.staffingOverride.deleteMany({
-      where: {
-        companyId,
-        shiftTemplate: { periodId: id },
-        OR: [
-          { date: { lt: newStartDate } },
-          { date: { gt: newEndDate } },
-        ],
-      },
-    });
   }
+
+  await prisma.shiftOvertime.deleteMany({
+    where: {
+      companyId,
+      shiftTemplate: { periodId: id },
+      OR: [
+        { date: { lt: newStartDate } },
+        { date: { gt: newEndDate } },
+      ],
+    },
+  });
+
+  await prisma.staffingOverride.deleteMany({
+    where: {
+      companyId,
+      shiftTemplate: { periodId: id },
+      OR: [
+        { date: { lt: newStartDate } },
+        { date: { gt: newEndDate } },
+      ],
+    },
+  });
 
   const updated = await prisma.shiftConfigPeriod.update({
     where: { id },
@@ -275,7 +286,7 @@ export async function DELETE(request: Request, { params }: Params) {
     );
   }
 
-  // 1. Xoá các ca làm việc trong tương lai của các ca thuộc kỳ này
+  // 1. Xoá các ca làm việc và giờ làm thêm trong tương lai của các ca thuộc kỳ này
   if (futureAssignmentsCount > 0) {
     await prisma.shiftAssignment.deleteMany({
       where: {
@@ -285,6 +296,14 @@ export async function DELETE(request: Request, { params }: Params) {
       },
     });
   }
+
+  await prisma.shiftOvertime.deleteMany({
+    where: {
+      companyId,
+      shiftTemplateId: { in: templateIds },
+      date: { gt: todayDate },
+    },
+  });
 
   // 2. Xoá các slot trống chưa có người làm (employeeId: null)
   await prisma.shiftAssignment.deleteMany({

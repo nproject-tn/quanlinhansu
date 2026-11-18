@@ -19,6 +19,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Card, CardContent } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
+import { formatThousandDots, parseThousandDots } from "@/lib/utils";
 
 const fetcher = (url: string) => fetch(url).then((res) => res.json());
 
@@ -141,11 +142,10 @@ export function FixedCostConfigCard({ companyId, canEdit }: FixedCostConfigCardP
                 <span className="text-[10px] text-slate-400">VNĐ/tháng</span>
               </label>
               <Input
-                type="number"
-                min={0}
-                step={100000}
-                value={rentCost}
-                onChange={(e) => setRentCost(e.target.value)}
+                type="text"
+                inputMode="numeric"
+                value={formatThousandDots(rentCost)}
+                onChange={(e) => setRentCost(parseThousandDots(e.target.value))}
                 disabled={!canEdit || isSaving}
                 className="h-9 text-xs font-mono font-bold dark:bg-[#18181B]"
                 placeholder="0"
@@ -162,11 +162,10 @@ export function FixedCostConfigCard({ companyId, canEdit }: FixedCostConfigCardP
                 <span className="text-[10px] text-slate-400">VNĐ/tháng</span>
               </label>
               <Input
-                type="number"
-                min={0}
-                step={100000}
-                value={payrollCost}
-                onChange={(e) => setPayrollCost(e.target.value)}
+                type="text"
+                inputMode="numeric"
+                value={formatThousandDots(payrollCost)}
+                onChange={(e) => setPayrollCost(parseThousandDots(e.target.value))}
                 disabled={!canEdit || isSaving}
                 className="h-9 text-xs font-mono font-bold dark:bg-[#18181B]"
                 placeholder="0"
@@ -183,11 +182,10 @@ export function FixedCostConfigCard({ companyId, canEdit }: FixedCostConfigCardP
                 <span className="text-[10px] text-slate-400">VNĐ/tháng</span>
               </label>
               <Input
-                type="number"
-                min={0}
-                step={100000}
-                value={warehouseCost}
-                onChange={(e) => setWarehouseCost(e.target.value)}
+                type="text"
+                inputMode="numeric"
+                value={formatThousandDots(warehouseCost)}
+                onChange={(e) => setWarehouseCost(parseThousandDots(e.target.value))}
                 disabled={!canEdit || isSaving}
                 className="h-9 text-xs font-mono font-bold dark:bg-[#18181B]"
                 placeholder="0"
@@ -204,11 +202,10 @@ export function FixedCostConfigCard({ companyId, canEdit }: FixedCostConfigCardP
                 <span className="text-[10px] text-slate-400">VNĐ/tháng</span>
               </label>
               <Input
-                type="number"
-                min={0}
-                step={50000}
-                value={utilitiesCost}
-                onChange={(e) => setUtilitiesCost(e.target.value)}
+                type="text"
+                inputMode="numeric"
+                value={formatThousandDots(utilitiesCost)}
+                onChange={(e) => setUtilitiesCost(parseThousandDots(e.target.value))}
                 disabled={!canEdit || isSaving}
                 className="h-9 text-xs font-mono font-bold dark:bg-[#18181B]"
                 placeholder="0"
@@ -225,11 +222,10 @@ export function FixedCostConfigCard({ companyId, canEdit }: FixedCostConfigCardP
                 <span className="text-[10px] text-slate-400">VNĐ/tháng</span>
               </label>
               <Input
-                type="number"
-                min={0}
-                step={50000}
-                value={otherCost}
-                onChange={(e) => setOtherCost(e.target.value)}
+                type="text"
+                inputMode="numeric"
+                value={formatThousandDots(otherCost)}
+                onChange={(e) => setOtherCost(parseThousandDots(e.target.value))}
                 disabled={!canEdit || isSaving}
                 className="h-9 text-xs font-mono font-bold dark:bg-[#18181B]"
                 placeholder="0"
@@ -246,16 +242,16 @@ export function FixedCostConfigCard({ companyId, canEdit }: FixedCostConfigCardP
                 <span className="text-[10px] text-indigo-500 font-bold">Cái / Sản phẩm</span>
               </label>
               <Input
-                type="number"
-                min={1}
-                value={estimatedMonthlySales}
-                onChange={(e) => setEstimatedMonthlySales(e.target.value)}
+                type="text"
+                inputMode="numeric"
+                value={formatThousandDots(estimatedMonthlySales)}
+                onChange={(e) => setEstimatedMonthlySales(parseThousandDots(e.target.value))}
                 disabled={!canEdit || isSaving}
                 className="h-9 text-xs font-mono font-bold dark:bg-[#18181B]"
-                placeholder="1000"
+                placeholder="1.000"
               />
               <p className="text-[10px] text-indigo-600 dark:text-indigo-400">
-                Chia đều chi phí cố định cho {numSales.toLocaleString()} sản phẩm
+                Chia đều chi phí cố định cho {numSales.toLocaleString("vi-VN")} sản phẩm
               </p>
             </div>
           </div>

@@ -25,6 +25,7 @@ import {
   TrendingUp,
   Receipt,
   Percent,
+  Tag,
 } from "lucide-react";
 import { SignOutButton } from "@/components/layout/sign-out-button";
 import { WorkspaceSwitcher } from "@/components/layout/workspace-switcher";
@@ -82,6 +83,7 @@ const navItems: NavItem[] = [
       { href: "/app/hang-hoa?tab=import", label: "Nhập hàng", tabKey: "import", systemTabKey: "hang-hoa:import", icon: Truck },
       { href: "/app/hang-hoa?tab=products", label: "Sản phẩm", tabKey: "products", systemTabKey: "hang-hoa:products", icon: Layers },
       { href: "/app/hang-hoa?tab=inventory", label: "Tồn kho", tabKey: "inventory", systemTabKey: "hang-hoa:inventory", icon: Boxes },
+      { href: "/app/hang-hoa?tab=promotions", label: "Khuyến mãi", tabKey: "promotions", systemTabKey: "hang-hoa:promotions", icon: Tag },
     ],
   },
   {

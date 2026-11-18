@@ -515,9 +515,15 @@ export async function exportScheduleToExcel(data: ExportScheduleData) {
 
     const standardHours = calculateTotalMonthlyHours(empSlotsForHours);
 
-    // Overtime hours (respecting store filter if any)
+    // Overtime hours (respecting store filter and only counting overtimes attached to an assigned shift slot)
+    const empAssignedShiftKeys = new Set(
+      empSlots.map((s) => `${s.storeId}|${s.shiftTemplateId}|${s.date.slice(0, 10)}`)
+    );
     const empOvertimes = data.overtimes.filter(
-      (ot) => ot.employeeId === emp.id && (data.selectedStoreIds?.length ? data.selectedStoreIds.includes(ot.storeId) : true)
+      (ot) =>
+        ot.employeeId === emp.id &&
+        (data.selectedStoreIds?.length ? data.selectedStoreIds.includes(ot.storeId) : true) &&
+        empAssignedShiftKeys.has(`${ot.storeId}|${ot.shiftTemplateId}|${ot.date.slice(0, 10)}`)
     );
     const overtimeHours = empOvertimes.reduce((acc, curr) => acc + curr.hours, 0);
     const totalHours = Math.round((standardHours + overtimeHours) * 10) / 10;

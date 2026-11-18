@@ -319,6 +319,15 @@ export async function GET(request: Request) {
       date: formatDateOnly(s.date),
     }));
 
+    const validAssignedShiftKeys = new Set(
+      slots
+        .filter((s) => Boolean(s.employeeId))
+        .map((s) => `${s.employeeId}|${s.storeId}|${s.shiftTemplateId}|${s.date}`)
+    );
+    const validOvertimes = overtimes.filter((o) =>
+      validAssignedShiftKeys.has(`${o.employeeId}|${o.storeId}|${o.shiftTemplateId}|${formatDateOnly(o.date)}`)
+    );
+
     return NextResponse.json({
       mode,
       start: formatDateOnly(start),
@@ -331,7 +340,7 @@ export async function GET(request: Request) {
         ...note,
         date: formatDateOnly(note.date),
       })),
-      overtimes: overtimes.map((o) => ({
+      overtimes: validOvertimes.map((o) => ({
         id: o.id,
         storeId: o.storeId,
         shiftTemplateId: o.shiftTemplateId,
@@ -348,7 +357,7 @@ export async function GET(request: Request) {
             endTime: a.shiftTemplate.endTime,
           }
         }));
-        const empOvertimes = overtimes.filter(o => o.employeeId === e.id).reduce((sum, o) => sum + o.hours, 0);
+        const empOvertimes = validOvertimes.filter(o => o.employeeId === e.id).reduce((sum, o) => sum + o.hours, 0);
         return {
           id: e.id,
           name: e.name,
@@ -828,6 +837,14 @@ export async function DELETE(request: Request) {
     }
 
     const { count } = await prisma.shiftAssignment.deleteMany({
+      where: {
+        companyId,
+        storeId: { in: storeIds },
+        date: { gte: effectiveStart, lte: end },
+      },
+    });
+
+    await prisma.shiftOvertime.deleteMany({
       where: {
         companyId,
         storeId: { in: storeIds },

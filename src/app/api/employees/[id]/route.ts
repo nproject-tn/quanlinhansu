@@ -236,7 +236,7 @@ export async function DELETE(_request: Request, { params }: Params) {
     now.setUTCHours(now.getUTCHours() + 7);
     const tomorrow = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() + 1));
 
-    // Vacate future shifts
+    // Vacate future shifts and future overtimes
     await prisma.shiftAssignment.updateMany({
       where: {
         companyId,
@@ -244,6 +244,14 @@ export async function DELETE(_request: Request, { params }: Params) {
         date: { gte: tomorrow },
       },
       data: { employeeId: null },
+    });
+
+    await prisma.shiftOvertime.deleteMany({
+      where: {
+        companyId,
+        employeeId: id,
+        date: { gte: tomorrow },
+      },
     });
 
     await prisma.employee.update({

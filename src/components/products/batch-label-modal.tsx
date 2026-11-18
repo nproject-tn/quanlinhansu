@@ -4,6 +4,7 @@ import { useState, useEffect } from "react";
 import { createPortal } from "react-dom";
 import { X, Printer, AlertTriangle } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { formatThousandDots, parseThousandDots } from "@/lib/utils";
 
 export type BatchLabelConfig = {
   widthMm: number;
@@ -498,16 +499,14 @@ export function BatchLabelPrintModal({ po, isOpen, onClose }: Props) {
                           <input
                             type="text"
                             inputMode="numeric"
-                            value={quantityInputStrs[item.id] ?? String(item.orderQuantity)}
+                            value={formatThousandDots(quantityInputStrs[item.id] ?? String(item.orderQuantity))}
                             onChange={(e) => {
-                              const raw = e.target.value;
-                              if (raw === "" || /^\d+$/.test(raw)) {
-                                setQuantityInputStrs((prev) => ({ ...prev, [item.id]: raw }));
-                                if (raw !== "") {
-                                  const val = parseInt(raw, 10);
-                                  if (!isNaN(val)) {
-                                    setCustomQuantities((prev) => ({ ...prev, [item.id]: val }));
-                                  }
+                              const raw = parseThousandDots(e.target.value);
+                              setQuantityInputStrs((prev) => ({ ...prev, [item.id]: raw }));
+                              if (raw !== "") {
+                                const val = parseInt(raw, 10);
+                                if (!isNaN(val)) {
+                                  setCustomQuantities((prev) => ({ ...prev, [item.id]: val }));
                                 }
                               }
                             }}
@@ -520,7 +519,7 @@ export function BatchLabelPrintModal({ po, isOpen, onClose }: Props) {
                                 setCustomQuantities((prev) => ({ ...prev, [item.id]: fallback }));
                               }
                             }}
-                            className="w-16 h-7 text-center font-mono font-black text-base text-amber-950 dark:text-amber-200 bg-white dark:bg-[#18181B] border border-amber-300/80 dark:border-amber-700/80 rounded-lg focus:outline-none focus:ring-2 focus:ring-amber-500 shadow-xs"
+                            className="w-20 h-7 text-center font-mono font-black text-base text-amber-950 dark:text-amber-200 bg-white dark:bg-[#18181B] border border-amber-300/80 dark:border-amber-700/80 rounded-lg focus:outline-none focus:ring-2 focus:ring-amber-500 shadow-xs"
                             title="Nhấp để thay đổi số lượng tem cần in"
                           />
                           <span className="text-[11px] text-amber-800 dark:text-amber-400 font-bold">tem</span>

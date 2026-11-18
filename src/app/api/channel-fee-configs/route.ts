@@ -67,7 +67,8 @@ export async function PUT(request: Request) {
       });
 
       const updated = await getCompanyFeeConfigs(companyId);
-      return NextResponse.json({ message: "Đã khôi phục cấu hình phí sàn mặc định", configs: updated });
+      await recalculateCompanyProductPrices(companyId, updated);
+      return NextResponse.json({ message: "Đã khôi phục cấu hình phí sàn mặc định & cập nhật lại giá gợi ý sản phẩm", configs: updated });
     }
 
     if (!Array.isArray(configs)) {
@@ -131,8 +132,94 @@ export async function PUT(request: Request) {
     });
 
     const updated = await getCompanyFeeConfigs(companyId);
-    return NextResponse.json({ message: "Đã lưu cấu hình phí sàn & thuế thành công", configs: updated });
+    await recalculateCompanyProductPrices(companyId, updated);
+    return NextResponse.json({ message: "Đã lưu cấu hình phí sàn & thuế và cập nhật giá gợi ý sản phẩm thành công", configs: updated });
   } catch (err: any) {
     return NextResponse.json({ error: err.message || "Lỗi cập nhật cấu hình phí sàn" }, { status: 500 });
+  }
+}
+
+async function recalculateCompanyProductPrices(companyId: string, feeConfigs: any[]) {
+  try {
+    const fixedCfg = await prisma.fixedCostConfig.findUnique({ where: { companyId } });
+    const totalMonthlyFixedCost = fixedCfg
+      ? (fixedCfg.rentCost || 0) +
+        (fixedCfg.payrollCost || 0) +
+        (fixedCfg.utilitiesCost || 0) +
+        (fixedCfg.warehouseCost || 0) +
+        (fixedCfg.otherCost || 0)
+      : 0;
+    const expectedUnits = Math.max(1, fixedCfg?.estimatedMonthlySales || 500);
+    const unitFixedCost = Math.round(totalMonthlyFixedCost / expectedUnits);
+
+    const posCfg = feeConfigs.find((f) => f.channel === "POS_STORE");
+    const shopeeCfg = feeConfigs.find((f) => f.channel === "SHOPEE" && f.subType === "STANDARD") || feeConfigs.find((f) => f.channel === "SHOPEE");
+    const tiktokCfg = feeConfigs.find((f) => f.channel === "TIKTOK_SHOP" && f.subType === "STANDARD") || feeConfigs.find((f) => f.channel === "TIKTOK_SHOP");
+
+    const posTaxRate = posCfg
+      ? (posCfg.vatRate ?? 0.01) + (posCfg.personalTaxRate ?? 0.005) + (posCfg.transactionFeeRate || 0) + (posCfg.fixedFeeRate || 0)
+      : 0.015;
+    const shopeeRate = shopeeCfg
+      ? (shopeeCfg.vatRate ?? 0.01) + (shopeeCfg.personalTaxRate ?? 0.005) + (shopeeCfg.transactionFeeRate ?? 0.06) + (shopeeCfg.fixedFeeRate ?? 0.16)
+      : 0.235;
+    const shopeeFixedAdd = shopeeCfg
+      ? (shopeeCfg.infrastructureFee ?? 3000) + (shopeeCfg.hasPiShip ? (shopeeCfg.piShipFee ?? 2700) : 0)
+      : 5700;
+    const tiktokRate = tiktokCfg
+      ? (tiktokCfg.vatRate ?? 0.01) + (tiktokCfg.personalTaxRate ?? 0.005) + (tiktokCfg.transactionFeeRate ?? 0.05) + (tiktokCfg.fixedFeeRate ?? 0.10)
+      : 0.165;
+    const tiktokFixedAdd = tiktokCfg
+      ? (tiktokCfg.infrastructureFee ?? 3000) + (tiktokCfg.hasPiShip ? (tiktokCfg.piShipFee ?? 1620) : 0)
+      : 3000;
+
+    const existingProducts = await prisma.product.findMany({
+      where: { companyId, costPrice: { gt: 0 } },
+      select: { id: true, costPrice: true, targetMargin: true, channelPrices: true },
+    });
+
+    await Promise.all(
+      existingProducts.map((p) => {
+        const base = p.costPrice || 0;
+        const margin = Math.min(0.85, Math.max(0.05, p.targetMargin || 0.3));
+        const posDenom = 1 - (posTaxRate + margin);
+        const suggestedPosPrice =
+          posDenom > 0.05
+            ? Math.ceil(((base + unitFixedCost) / posDenom) / 1000) * 1000
+            : Math.ceil((base * 1.5) / 1000) * 1000;
+
+        const shopeeDenom = 1 - (shopeeRate + margin);
+        const suggestedShopeePrice =
+          shopeeDenom > 0.05
+            ? Math.ceil(((base + shopeeFixedAdd) / shopeeDenom) / 1000) * 1000
+            : Math.ceil((suggestedPosPrice * 1.28) / 1000) * 1000;
+
+        const tiktokDenom = 1 - (tiktokRate + margin);
+        const suggestedTiktokPrice =
+          tiktokDenom > 0.05
+            ? Math.ceil(((base + tiktokFixedAdd) / tiktokDenom) / 1000) * 1000
+            : Math.ceil((suggestedPosPrice * 1.2) / 1000) * 1000;
+
+        const prevCh =
+          p.channelPrices && typeof p.channelPrices === "object" && !Array.isArray(p.channelPrices)
+            ? (p.channelPrices as Record<string, number>)
+            : {};
+
+        return prisma.product.update({
+          where: { id: p.id },
+          data: {
+            suggestedPrice: suggestedPosPrice,
+            channelPrices: {
+              ...prevCh,
+              POS_STORE: suggestedPosPrice,
+              WEBSITE: suggestedPosPrice,
+              SHOPEE: suggestedShopeePrice,
+              TIKTOK_SHOP: suggestedTiktokPrice,
+            },
+          },
+        });
+      })
+    );
+  } catch (err) {
+    console.error("Recalculate product prices after fee config update failed:", err);
   }
 }

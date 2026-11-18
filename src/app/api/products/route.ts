@@ -77,6 +77,7 @@ export async function POST(request: Request) {
       pricingStrategy,
       suggestedPrice,
       channelPrices,
+      variantPrices,
       imageUrl,
       description,
     } = body;
@@ -310,6 +311,32 @@ export async function POST(request: Request) {
         existingSkus.push(sku);
         const barcode = generateEan8Barcode(manufacturerCode, productCode);
 
+        const comboKey = combo.tierAttrs.map((a) => a.optionName).join(" • ");
+        const vPrice =
+          variantPrices && typeof variantPrices === "object"
+            ? variantPrices[sku] ||
+              variantPrices[comboKey] ||
+              (combo.sizeName ? variantPrices[combo.sizeName] : null) ||
+              (combo.colorName ? variantPrices[combo.colorName] : null)
+            : null;
+
+        const finalVariantCost =
+          vPrice && vPrice.costPrice !== undefined && vPrice.costPrice !== null && vPrice.costPrice !== ""
+            ? parseFloat(String(vPrice.costPrice)) || 0
+            : parseFloat(costPrice) || 0;
+        const finalVariantSelling =
+          vPrice && vPrice.sellingPrice !== undefined && vPrice.sellingPrice !== null && vPrice.sellingPrice !== ""
+            ? parseFloat(String(vPrice.sellingPrice)) || 0
+            : parseFloat(sellingPrice) || 0;
+        const finalVariantSuggested =
+          vPrice && vPrice.suggestedPrice !== undefined && vPrice.suggestedPrice !== null
+            ? parseFloat(String(vPrice.suggestedPrice)) || 0
+            : suggestedPrice !== undefined && suggestedPrice !== null
+            ? parseFloat(suggestedPrice)
+            : 0;
+        const finalVariantChannels =
+          vPrice && vPrice.channelPrices ? vPrice.channelPrices : channelPrices ? channelPrices : undefined;
+
         const product = await prisma.product.create({
           data: {
             companyId,
@@ -331,14 +358,14 @@ export async function POST(request: Request) {
             sku,
             barcode,
             unit: unit ? unit.trim() : "Cái",
-            costPrice: parseFloat(costPrice) || 0,
-            sellingPrice: parseFloat(sellingPrice) || 0,
+            costPrice: finalVariantCost,
+            sellingPrice: finalVariantSelling,
             costType: costType || "PURCHASED",
             costBreakdown: costBreakdown ? costBreakdown : undefined,
             targetMargin: targetMargin !== undefined && targetMargin !== null ? parseFloat(targetMargin) : null,
             pricingStrategy: pricingStrategy || "MARGIN",
-            suggestedPrice: suggestedPrice !== undefined && suggestedPrice !== null ? parseFloat(suggestedPrice) : 0,
-            channelPrices: channelPrices ? channelPrices : undefined,
+            suggestedPrice: finalVariantSuggested,
+            channelPrices: finalVariantChannels,
             imageUrl: imageUrl ? imageUrl.trim() : null,
             description: description ? description.trim() : null,
           },

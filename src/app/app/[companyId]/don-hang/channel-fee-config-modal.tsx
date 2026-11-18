@@ -6,7 +6,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Switch } from "@/components/ui/switch";
 import { useNotifications } from "@/components/notifications/notification-center";
-import { cn } from "@/lib/utils";
+import { cn, formatThousandDots, parseThousandNumber } from "@/lib/utils";
 import {
   Settings2,
   RotateCcw,
@@ -313,10 +313,11 @@ export function ChannelFeeConfigModal({ isOpen, onClose, onSaved }: ChannelFeeCo
                     <label className="text-xs font-semibold text-slate-800 dark:text-neutral-200">Phí Dịch Vụ (Hạ tầng) (VNĐ/đơn)</label>
                     <div className="relative">
                       <Input
-                        type="number"
-                        value={mallCfg.infrastructureFee}
-                        onChange={(e) => updateConfigField("SHOPEE", "MALL", "infrastructureFee", parseInt(e.target.value, 10) || 0)}
-                        className="h-9 pr-10 text-xs"
+                        type="text"
+                        inputMode="numeric"
+                        value={formatThousandDots(mallCfg.infrastructureFee)}
+                        onChange={(e) => updateConfigField("SHOPEE", "MALL", "infrastructureFee", parseThousandNumber(e.target.value))}
+                        className="h-9 pr-10 text-xs font-mono"
                       />
                       <span className="absolute right-2.5 top-2.5 text-xs text-slate-400">VNĐ</span>
                     </div>
@@ -327,11 +328,12 @@ export function ChannelFeeConfigModal({ isOpen, onClose, onSaved }: ChannelFeeCo
                     <label className="text-xs font-semibold text-slate-800 dark:text-neutral-200">Phí dịch vụ PiShip (VNĐ/đơn)</label>
                     <div className="relative">
                       <Input
-                        type="number"
-                        value={mallCfg.piShipFee}
+                        type="text"
+                        inputMode="numeric"
+                        value={formatThousandDots(mallCfg.piShipFee)}
                         disabled={!mallCfg.hasPiShip}
-                        onChange={(e) => updateConfigField("SHOPEE", "MALL", "piShipFee", parseInt(e.target.value, 10) || 0)}
-                        className="h-9 pr-10 text-xs"
+                        onChange={(e) => updateConfigField("SHOPEE", "MALL", "piShipFee", parseThousandNumber(e.target.value))}
+                        className="h-9 pr-10 text-xs font-mono"
                       />
                       <span className="absolute right-2.5 top-2.5 text-xs text-slate-400">VNĐ</span>
                     </div>
@@ -452,10 +454,11 @@ export function ChannelFeeConfigModal({ isOpen, onClose, onSaved }: ChannelFeeCo
                     <label className="text-xs font-semibold text-slate-800 dark:text-neutral-200">Phí Dịch Vụ (Hạ tầng) (VNĐ/đơn)</label>
                     <div className="relative">
                       <Input
-                        type="number"
-                        value={stdCfg.infrastructureFee}
-                        onChange={(e) => updateConfigField("SHOPEE", "STANDARD", "infrastructureFee", parseInt(e.target.value, 10) || 0)}
-                        className="h-9 pr-10 text-xs"
+                        type="text"
+                        inputMode="numeric"
+                        value={formatThousandDots(stdCfg.infrastructureFee)}
+                        onChange={(e) => updateConfigField("SHOPEE", "STANDARD", "infrastructureFee", parseThousandNumber(e.target.value))}
+                        className="h-9 pr-10 text-xs font-mono"
                       />
                       <span className="absolute right-2.5 top-2.5 text-xs text-slate-400">VNĐ</span>
                     </div>
@@ -466,11 +469,12 @@ export function ChannelFeeConfigModal({ isOpen, onClose, onSaved }: ChannelFeeCo
                     <label className="text-xs font-semibold text-slate-800 dark:text-neutral-200">Phí dịch vụ PiShip (VNĐ/đơn)</label>
                     <div className="relative">
                       <Input
-                        type="number"
-                        value={stdCfg.piShipFee}
+                        type="text"
+                        inputMode="numeric"
+                        value={formatThousandDots(stdCfg.piShipFee)}
                         disabled={!stdCfg.hasPiShip}
-                        onChange={(e) => updateConfigField("SHOPEE", "STANDARD", "piShipFee", parseInt(e.target.value, 10) || 0)}
-                        className="h-9 pr-10 text-xs"
+                        onChange={(e) => updateConfigField("SHOPEE", "STANDARD", "piShipFee", parseThousandNumber(e.target.value))}
+                        className="h-9 pr-10 text-xs font-mono"
                       />
                       <span className="absolute right-2.5 top-2.5 text-xs text-slate-400">VNĐ</span>
                     </div>

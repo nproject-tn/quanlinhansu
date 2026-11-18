@@ -1,7 +1,15 @@
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { requireAuth } from "@/lib/api-auth";
-import { getColorCode, getSizeCode, generateSku, generateEan8Barcode, generateBrandCode } from "@/lib/sku-engine";
+import {
+  getColorCode,
+  getSizeCode,
+  generateSku,
+  generateDynamicSku,
+  getClassificationOptionCode,
+  generateEan8Barcode,
+  generateBrandCode,
+} from "@/lib/sku-engine";
 
 export const dynamic = "force-dynamic";
 
@@ -32,6 +40,7 @@ export async function PUT(request: Request) {
       pricingStrategy,
       suggestedPrice,
       channelPrices,
+      variantPricing,
       imageUrl,
       description,
       colorsInput,
@@ -140,6 +149,26 @@ export async function PUT(request: Request) {
       data: updateData,
     });
 
+    // 1b. If individual per-variant pricing overrides are provided, apply each variant's specific cost/selling/suggested/channel prices
+    if (Array.isArray(variantPricing) && variantPricing.length > 0) {
+      for (const vp of variantPricing) {
+        if (!vp || !vp.id) continue;
+        const vData: any = {};
+        if (vp.costPrice !== undefined) vData.costPrice = parseFloat(String(vp.costPrice)) || 0;
+        if (vp.sellingPrice !== undefined) vData.sellingPrice = parseFloat(String(vp.sellingPrice)) || 0;
+        if (vp.suggestedPrice !== undefined) vData.suggestedPrice = parseFloat(String(vp.suggestedPrice)) || 0;
+        if (vp.channelPrices !== undefined) vData.channelPrices = vp.channelPrices;
+        if (vp.costBreakdown !== undefined) vData.costBreakdown = vp.costBreakdown;
+
+        if (Object.keys(vData).length > 0) {
+          await prisma.product.updateMany({
+            where: { id: String(vp.id), companyId },
+            data: vData,
+          });
+        }
+      }
+    }
+
     // Manufacturer code for barcodes
     let mCode = "000";
     if (manufacturerId) {
@@ -207,16 +236,67 @@ export async function PUT(request: Request) {
       const finalCollectionName = updateData.collectionName !== undefined ? updateData.collectionName : existingVariants[0]?.collectionName;
       const finalCollectionCode = updateData.collectionCode !== undefined ? updateData.collectionCode : existingVariants[0]?.collectionCode;
 
-      for (const cName of finalColors) {
-        for (const sName of finalSizes) {
+      const sampleVariant = existingVariants.find(
+        (v) => v.classificationAttributes && Array.isArray(v.classificationAttributes) && (v.classificationAttributes as any[]).length > 0
+      );
+      const sampleAttrs = sampleVariant ? (sampleVariant.classificationAttributes as Array<{ groupName: string; optionName: string; code: string }>) : null;
+      const tier1GroupName = sampleAttrs?.[0]?.groupName || "Màu sắc";
+      const tier2GroupName = sampleAttrs?.[1]?.groupName || "Size";
+
+      for (let cIdx = 0; cIdx < finalColors.length; cIdx++) {
+        const cName = finalColors[cIdx];
+        for (let sIdx = 0; sIdx < finalSizes.length; sIdx++) {
+          const sName = finalSizes[sIdx];
           const key = `${cName.trim().toLowerCase()}|${sName.trim().toLowerCase()}`;
           if (!existingSet.has(key)) {
             currentTotalCount++;
             const productCode = String(currentTotalCount).padStart(4, "0");
-            const colorCode = getColorCode(cName);
-            const sizeCode = getSizeCode(sName);
 
-            const sku = generateSku(category.codeLetter, subcategory.codeLetter, itemCode, colorCode, sizeCode);
+            // Check if any existing variant already has this colorName or sizeName to reuse its code
+            const matchedColorVariant = existingVariants.find(
+              (v) => (v.colorName || "").trim().toLowerCase() === cName.trim().toLowerCase() && v.colorCode
+            );
+            const matchedSizeVariant = existingVariants.find(
+              (v) => (v.sizeName || "").trim().toLowerCase() === sName.trim().toLowerCase() && v.sizeCode
+            );
+
+            let cCode = matchedColorVariant?.colorCode || "";
+            if (!cCode) {
+              cCode = sampleAttrs
+                ? (cName ? getClassificationOptionCode(tier1GroupName, cName, existingVariants.length + cIdx) : "00")
+                : getColorCode(cName);
+            }
+
+            let sCode = matchedSizeVariant?.sizeCode || "";
+            if (!sCode) {
+              sCode = sampleAttrs
+                ? (sName ? getClassificationOptionCode(tier2GroupName, sName, existingVariants.length + sIdx) : "00")
+                : getSizeCode(sName);
+            }
+
+            let sku = "";
+            let newClassificationAttrs: any = undefined;
+
+            if (sampleAttrs) {
+              if (sName) {
+                newClassificationAttrs = [
+                  { groupName: tier1GroupName, optionName: cName, code: cCode },
+                  { groupName: tier2GroupName, optionName: sName, code: sCode },
+                ];
+                sku = generateDynamicSku(category.codeLetter, subcategory.codeLetter, itemCode, [cCode, sCode]);
+              } else if (cName) {
+                newClassificationAttrs = [
+                  { groupName: tier1GroupName, optionName: cName, code: cCode },
+                ];
+                sku = generateDynamicSku(category.codeLetter, subcategory.codeLetter, itemCode, [cCode]);
+              } else {
+                newClassificationAttrs = [];
+                sku = generateDynamicSku(category.codeLetter, subcategory.codeLetter, itemCode, []);
+              }
+            } else {
+              sku = generateSku(category.codeLetter, subcategory.codeLetter, itemCode, cCode, sCode);
+            }
+
             const barcode = generateEan8Barcode(mCode, productCode);
 
             await prisma.product.create({
@@ -233,9 +313,10 @@ export async function PUT(request: Request) {
                 brandCode: bObj.brandCode || null,
                 itemCode,
                 colorName: cName || null,
-                colorCode,
+                colorCode: cCode,
                 sizeName: sName || null,
-                sizeCode,
+                sizeCode: sCode,
+                classificationAttributes: newClassificationAttrs,
                 sku,
                 barcode,
                 unit: finalUnit,

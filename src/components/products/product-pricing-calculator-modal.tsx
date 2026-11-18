@@ -27,7 +27,7 @@ import {
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
-import { cn } from "@/lib/utils";
+import { cn, formatThousandDots, parseThousandDots } from "@/lib/utils";
 import {
   type CostType,
   type PricingStrategy,
@@ -335,14 +335,15 @@ export function ProductPricingCalculatorModal({
                     </label>
                     <div className="relative">
                       <Input
-                        type="number"
+                        type="text"
+                        inputMode="numeric"
                         placeholder="0"
-                        value={importPrice}
+                        value={formatThousandDots(importPrice)}
                         onChange={(e) => {
-                          setImportPrice(e.target.value);
+                          setImportPrice(parseThousandDots(e.target.value));
                           setCostBaselineMode("BREAKDOWN");
                         }}
-                        className="pr-8 font-semibold text-slate-900 dark:text-white"
+                        className="pr-8 font-semibold text-slate-900 dark:text-white font-mono"
                       />
                       <span className="absolute right-3 top-2.5 text-xs text-slate-400">₫</span>
                     </div>
@@ -353,14 +354,15 @@ export function ProductPricingCalculatorModal({
                     </label>
                     <div className="relative">
                       <Input
-                        type="number"
+                        type="text"
+                        inputMode="numeric"
                         placeholder="0"
-                        value={shippingCost}
+                        value={formatThousandDots(shippingCost)}
                         onChange={(e) => {
-                          setShippingCost(e.target.value);
+                          setShippingCost(parseThousandDots(e.target.value));
                           setCostBaselineMode("BREAKDOWN");
                         }}
-                        className="pr-8"
+                        className="pr-8 font-mono"
                       />
                       <span className="absolute right-3 top-2.5 text-xs text-slate-400">₫</span>
                     </div>
@@ -374,14 +376,15 @@ export function ProductPricingCalculatorModal({
                     </label>
                     <div className="relative">
                       <Input
-                        type="number"
+                        type="text"
+                        inputMode="numeric"
                         placeholder="0"
-                        value={rawMaterialCost}
+                        value={formatThousandDots(rawMaterialCost)}
                         onChange={(e) => {
-                          setRawMaterialCost(e.target.value);
+                          setRawMaterialCost(parseThousandDots(e.target.value));
                           setCostBaselineMode("BREAKDOWN");
                         }}
-                        className="pr-8 font-semibold"
+                        className="pr-8 font-semibold font-mono"
                       />
                       <span className="absolute right-3 top-2.5 text-xs text-slate-400">₫</span>
                     </div>
@@ -392,14 +395,15 @@ export function ProductPricingCalculatorModal({
                     </label>
                     <div className="relative">
                       <Input
-                        type="number"
+                        type="text"
+                        inputMode="numeric"
                         placeholder="0"
-                        value={manufacturingCost}
+                        value={formatThousandDots(manufacturingCost)}
                         onChange={(e) => {
-                          setManufacturingCost(e.target.value);
+                          setManufacturingCost(parseThousandDots(e.target.value));
                           setCostBaselineMode("BREAKDOWN");
                         }}
-                        className="pr-8 font-semibold"
+                        className="pr-8 font-semibold font-mono"
                       />
                       <span className="absolute right-3 top-2.5 text-xs text-slate-400">₫</span>
                     </div>
@@ -415,14 +419,15 @@ export function ProductPricingCalculatorModal({
                   </label>
                   <div className="relative">
                     <Input
-                      type="number"
+                      type="text"
+                      inputMode="numeric"
                       placeholder="0"
-                      value={packagingCost}
+                      value={formatThousandDots(packagingCost)}
                       onChange={(e) => {
-                        setPackagingCost(e.target.value);
+                        setPackagingCost(parseThousandDots(e.target.value));
                         setCostBaselineMode("BREAKDOWN");
                       }}
-                      className="pr-8"
+                      className="pr-8 font-mono"
                     />
                     <span className="absolute right-3 top-2.5 text-xs text-slate-400">₫</span>
                   </div>
@@ -433,14 +438,15 @@ export function ProductPricingCalculatorModal({
                   </label>
                   <div className="relative">
                     <Input
-                      type="number"
+                      type="text"
+                      inputMode="numeric"
                       placeholder="0"
-                      value={otherCost}
+                      value={formatThousandDots(otherCost)}
                       onChange={(e) => {
-                        setOtherCost(e.target.value);
+                        setOtherCost(parseThousandDots(e.target.value));
                         setCostBaselineMode("BREAKDOWN");
                       }}
-                      className="pr-8"
+                      className="pr-8 font-mono"
                     />
                     <span className="absolute right-3 top-2.5 text-xs text-slate-400">₫</span>
                   </div>

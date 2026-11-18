@@ -11,9 +11,22 @@ export interface ProductSearchItem {
   sku: string;
   colorName?: string | null;
   sizeName?: string | null;
+  classificationAttributes?: Array<{ groupName: string; optionName: string; code: string }> | null;
   costPrice?: number;
   sellingPrice?: number;
   imageUrl?: string | null;
+}
+
+function getItemTierLabels(item: ProductSearchItem) {
+  const attrs = item.classificationAttributes && Array.isArray(item.classificationAttributes) ? item.classificationAttributes : [];
+  const tier1ShortLabel = attrs[0]?.groupName?.trim() || "Màu";
+  let tier2Label = "Size";
+  if (attrs.length >= 3) {
+    tier2Label = `${attrs[1]?.groupName?.trim() || "Phân loại 2"} • ${attrs[2]?.groupName?.trim() || "Phân loại 3"}`;
+  } else if (attrs.length >= 2 && attrs[1]?.groupName?.trim()) {
+    tier2Label = attrs[1].groupName.trim();
+  }
+  return { tier1ShortLabel, tier2Label };
 }
 
 export interface ProductSearchComboboxProps {
@@ -446,12 +459,12 @@ export function ProductSearchCombobox({
                                   </span>
                                   {item.colorName && (
                                     <span className="text-[10px] px-1.5 py-0.2 rounded bg-neutral-100/80 dark:bg-neutral-800/80 text-neutral-600 dark:text-neutral-400">
-                                      Màu: {item.colorName}
+                                      {getItemTierLabels(item).tier1ShortLabel}: {item.colorName}
                                     </span>
                                   )}
                                   {item.sizeName && (
                                     <span className="text-[10px] px-1.5 py-0.2 rounded bg-neutral-100/80 dark:bg-neutral-800/80 text-neutral-600 dark:text-neutral-400 font-mono">
-                                      Size: {item.sizeName}
+                                      {getItemTierLabels(item).tier2Label}: {item.sizeName}
                                     </span>
                                   )}
                                 </div>
@@ -522,12 +535,12 @@ export function ProductSearchCombobox({
                                   </span>
                                   {item.colorName && (
                                     <span className="text-[10px] px-1.5 py-0.2 rounded bg-neutral-100/80 dark:bg-neutral-800/80 text-neutral-600 dark:text-neutral-400">
-                                      Màu: {item.colorName}
+                                      {getItemTierLabels(item).tier1ShortLabel}: {item.colorName}
                                     </span>
                                   )}
                                   {item.sizeName && (
                                     <span className="text-[10px] px-1.5 py-0.2 rounded bg-neutral-100/80 dark:bg-neutral-800/80 text-neutral-600 dark:text-neutral-400 font-mono">
-                                      Size: {item.sizeName}
+                                      {getItemTierLabels(item).tier2Label}: {item.sizeName}
                                     </span>
                                   )}
                                 </div>

@@ -32,7 +32,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { ThemeToggle } from "@/components/theme/theme-toggle";
 import { useNotifications } from "@/components/notifications/notification-center";
-import { cn } from "@/lib/utils";
+import { cn, formatThousandDots, parseThousandNumber } from "@/lib/utils";
 
 const fetcher = (url: string) => fetch(url).then((r) => r.json());
 
@@ -665,23 +665,23 @@ export function PosFullscreenClient({
               <div className="flex items-center gap-1 bg-slate-50 dark:bg-[#26262B] px-2 py-1 rounded-lg border border-slate-200 dark:border-[#333338]">
                 <span className="text-[10px] text-slate-400 shrink-0">Giảm:</span>
                 <input
-                  type="number"
-                  min="0"
-                  value={discountAmount || ""}
-                  onChange={(e) => setDiscountAmount(Number(e.target.value) || 0)}
+                  type="text"
+                  inputMode="numeric"
+                  value={discountAmount ? formatThousandDots(discountAmount) : ""}
+                  onChange={(e) => setDiscountAmount(parseThousandNumber(e.target.value))}
                   placeholder="0 ₫"
-                  className="w-full bg-transparent text-right text-xs font-bold focus:outline-none"
+                  className="w-full bg-transparent text-right text-xs font-bold font-mono focus:outline-none"
                 />
               </div>
               <div className="flex items-center gap-1 bg-slate-50 dark:bg-[#26262B] px-2 py-1 rounded-lg border border-slate-200 dark:border-[#333338]">
                 <span className="text-[10px] text-slate-400 shrink-0">Ship:</span>
                 <input
-                  type="number"
-                  min="0"
-                  value={shippingFee || ""}
-                  onChange={(e) => setShippingFee(Number(e.target.value) || 0)}
+                  type="text"
+                  inputMode="numeric"
+                  value={shippingFee ? formatThousandDots(shippingFee) : ""}
+                  onChange={(e) => setShippingFee(parseThousandNumber(e.target.value))}
                   placeholder="0 ₫"
-                  className="w-full bg-transparent text-right text-xs font-bold focus:outline-none"
+                  className="w-full bg-transparent text-right text-xs font-bold font-mono focus:outline-none"
                 />
               </div>
             </div>
@@ -692,11 +692,12 @@ export function PosFullscreenClient({
                 <div className="flex items-center justify-between">
                   <span className="font-bold text-[11px] text-amber-900 dark:text-amber-300">Khách đưa:</span>
                   <input
-                    type="number"
-                    value={cashGiven || ""}
-                    onChange={(e) => setCashGiven(Number(e.target.value) || 0)}
+                    type="text"
+                    inputMode="numeric"
+                    value={cashGiven ? formatThousandDots(cashGiven) : ""}
+                    onChange={(e) => setCashGiven(parseThousandNumber(e.target.value))}
                     placeholder="Số tiền..."
-                    className="w-28 h-6 text-right text-xs font-bold bg-white dark:bg-[#1F1F23] rounded px-1.5 border border-amber-300 dark:border-amber-800 focus:outline-none"
+                    className="w-28 h-6 text-right text-xs font-bold font-mono bg-white dark:bg-[#1F1F23] rounded px-1.5 border border-amber-300 dark:border-amber-800 focus:outline-none"
                   />
                 </div>
                 {cashGiven > 0 && (

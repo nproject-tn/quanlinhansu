@@ -33,7 +33,7 @@ import { Input } from "@/components/ui/input";
 import { Card, CardContent } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { useNotifications } from "@/components/notifications/notification-center";
-import { cn } from "@/lib/utils";
+import { cn, formatThousandDots, parseThousandNumber } from "@/lib/utils";
 
 const fetcher = (url: string) => fetch(url).then((r) => r.json());
 
@@ -626,23 +626,23 @@ export function PosClient({
             <div>
               <span className="text-slate-500 block mb-1">Giảm giá (₫):</span>
               <Input
-                type="number"
-                min="0"
-                value={discountAmount || ""}
-                onChange={(e) => setDiscountAmount(Number(e.target.value) || 0)}
+                type="text"
+                inputMode="numeric"
+                value={discountAmount ? formatThousandDots(discountAmount) : ""}
+                onChange={(e) => setDiscountAmount(parseThousandNumber(e.target.value))}
                 placeholder="0 ₫"
-                className="h-8 text-xs"
+                className="h-8 text-xs font-mono font-bold"
               />
             </div>
             <div>
               <span className="text-slate-500 block mb-1">Phí vận chuyển (₫):</span>
               <Input
-                type="number"
-                min="0"
-                value={shippingFee || ""}
-                onChange={(e) => setShippingFee(Number(e.target.value) || 0)}
+                type="text"
+                inputMode="numeric"
+                value={shippingFee ? formatThousandDots(shippingFee) : ""}
+                onChange={(e) => setShippingFee(parseThousandNumber(e.target.value))}
                 placeholder="0 ₫"
-                className="h-8 text-xs"
+                className="h-8 text-xs font-mono font-bold"
               />
             </div>
           </div>
@@ -677,11 +677,12 @@ export function PosClient({
               <div className="flex items-center justify-between">
                 <span className="font-bold text-amber-900 dark:text-amber-300">Tiền khách đưa:</span>
                 <Input
-                  type="number"
-                  value={cashGiven || ""}
-                  onChange={(e) => setCashGiven(Number(e.target.value) || 0)}
+                  type="text"
+                  inputMode="numeric"
+                  value={cashGiven ? formatThousandDots(cashGiven) : ""}
+                  onChange={(e) => setCashGiven(parseThousandNumber(e.target.value))}
                   placeholder="Nhập số tiền..."
-                  className="w-36 h-7 text-right text-xs font-bold bg-white dark:bg-[#1E1E1E]"
+                  className="w-36 h-7 text-right text-xs font-mono font-bold bg-white dark:bg-[#1E1E1E]"
                 />
               </div>
               <div className="flex gap-1.5 overflow-x-auto">

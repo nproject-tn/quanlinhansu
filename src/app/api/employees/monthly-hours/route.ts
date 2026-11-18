@@ -3,7 +3,7 @@ import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { requireAuth } from "@/lib/api-auth";
 import { getDateRange, calculateTotalMonthlyHours } from "@/lib/schedule-engine";
-import { parseDateOnly } from "@/lib/utils";
+import { formatDateOnly, parseDateOnly } from "@/lib/utils";
 
 export const dynamic = "force-dynamic";
 
@@ -48,14 +48,7 @@ export async function GET(request: Request) {
             some: {
               storeId: { in: requestedStoreIds },
               date: { gte: start, lte: end },
-            },
-          },
-        },
-        {
-          shiftOvertimes: {
-            some: {
-              storeId: { in: requestedStoreIds },
-              date: { gte: start, lte: end },
+              employeeId: { not: null },
             },
           },
         },
@@ -66,8 +59,7 @@ export async function GET(request: Request) {
       ...employeeWhere,
       OR: [
         { isArchived: false, deletedAt: null },
-        { shiftAssignments: { some: { date: { gte: start, lte: end } } } },
-        { shiftOvertimes: { some: { date: { gte: start, lte: end } } } },
+        { shiftAssignments: { some: { date: { gte: start, lte: end }, employeeId: { not: null } } } },
       ],
     };
   }
@@ -97,6 +89,8 @@ export async function GET(request: Request) {
       },
       select: {
         employeeId: true,
+        storeId: true,
+        shiftTemplateId: true,
         date: true,
         shiftTemplate: {
           select: {
@@ -140,16 +134,23 @@ export async function GET(request: Request) {
       },
       select: {
         employeeId: true,
+        storeId: true,
+        shiftTemplateId: true,
+        date: true,
         hours: true,
       },
     }),
   ]);
 
   const totals = new Map<string, { actualHours: number; actualShifts: number; overtimeHours: number; faults: any[] }>();
+  const validAssignedShiftKeys = new Set<string>();
 
   const assignmentsByEmployee = new Map<string, any[]>();
   for (const assignment of assignments) {
     if (!assignment.employeeId) continue;
+    validAssignedShiftKeys.add(
+      `${assignment.employeeId}|${assignment.storeId}|${assignment.shiftTemplateId}|${formatDateOnly(assignment.date)}`
+    );
     if (!assignmentsByEmployee.has(assignment.employeeId)) {
       assignmentsByEmployee.set(assignment.employeeId, []);
     }
@@ -180,7 +181,8 @@ export async function GET(request: Request) {
   }
 
   for (const ot of overtimesRaw) {
-    if (totals.has(ot.employeeId)) {
+    const key = `${ot.employeeId}|${ot.storeId}|${ot.shiftTemplateId}|${formatDateOnly(ot.date)}`;
+    if (totals.has(ot.employeeId) && validAssignedShiftKeys.has(key)) {
       totals.get(ot.employeeId)!.overtimeHours += ot.hours;
     }
   }

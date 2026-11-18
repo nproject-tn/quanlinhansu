@@ -37,6 +37,23 @@ export async function updateAssignment(
   const { start: monthStart, end: monthEnd } = getDateRange("month", date);
 
   if (!input.employeeId) {
+    const existingSlot = input.assignmentId
+      ? await prisma.shiftAssignment.findUnique({
+          where: { id: input.assignmentId },
+          select: { employeeId: true, storeId: true, shiftTemplateId: true, date: true },
+        })
+      : await prisma.shiftAssignment.findUnique({
+          where: {
+            storeId_shiftTemplateId_date_slotIndex: {
+              storeId: input.storeId,
+              shiftTemplateId: input.shiftTemplateId,
+              date,
+              slotIndex: input.slotIndex,
+            },
+          },
+          select: { employeeId: true, storeId: true, shiftTemplateId: true, date: true },
+        });
+
     const deleted = input.assignmentId
       ? await prisma.shiftAssignment.deleteMany({
           where: { id: input.assignmentId },
@@ -49,6 +66,27 @@ export async function updateAssignment(
             slotIndex: input.slotIndex,
           },
         });
+
+    if (existingSlot?.employeeId) {
+      const remainingSameShift = await prisma.shiftAssignment.count({
+        where: {
+          storeId: existingSlot.storeId,
+          shiftTemplateId: existingSlot.shiftTemplateId,
+          date: existingSlot.date,
+          employeeId: existingSlot.employeeId,
+        },
+      });
+      if (remainingSameShift === 0) {
+        await prisma.shiftOvertime.deleteMany({
+          where: {
+            storeId: existingSlot.storeId,
+            shiftTemplateId: existingSlot.shiftTemplateId,
+            date: existingSlot.date,
+            employeeId: existingSlot.employeeId,
+          },
+        });
+      }
+    }
 
     return {
       success: true,
@@ -208,6 +246,15 @@ export async function updateAssignment(
     };
   }
 
+  const previousSlotAssignment = allAssignments.find(
+    (a) =>
+      a.storeId === input.storeId &&
+      a.shiftTemplateId === input.shiftTemplateId &&
+      formatDateOnly(a.date) === formatDateOnly(date) &&
+      a.slotIndex === input.slotIndex
+  );
+  const previousEmployeeId = previousSlotAssignment?.employeeId ?? null;
+
   const assignment = await prisma.shiftAssignment.upsert({
     where: {
       storeId_shiftTemplateId_date_slotIndex: {
@@ -236,6 +283,27 @@ export async function updateAssignment(
       store: true,
     },
   });
+
+  if (previousEmployeeId && previousEmployeeId !== input.employeeId) {
+    const remainingSameShift = await prisma.shiftAssignment.count({
+      where: {
+        storeId: input.storeId,
+        shiftTemplateId: input.shiftTemplateId,
+        date,
+        employeeId: previousEmployeeId,
+      },
+    });
+    if (remainingSameShift === 0) {
+      await prisma.shiftOvertime.deleteMany({
+        where: {
+          storeId: input.storeId,
+          shiftTemplateId: input.shiftTemplateId,
+          date,
+          employeeId: previousEmployeeId,
+        },
+      });
+    }
+  }
 
   return {
     success: true,
@@ -522,6 +590,11 @@ export async function moveAssignment(
   }
 
   await prisma.$transaction(async (tx) => {
+    const isDifferentShiftOrDate =
+      source.storeId !== input.targetStoreId ||
+      source.shiftTemplateId !== input.targetShiftTemplateId ||
+      formatDateOnly(source.date) !== input.targetDate;
+
     if (targetHasEmployee && targetAssignment?.id) {
       await tx.shiftAssignment.update({
         where: { id: targetAssignment.id },
@@ -537,6 +610,48 @@ export async function moveAssignment(
           isManual: true,
         },
       });
+
+      if (isDifferentShiftOrDate) {
+        const remainingSourceEmp = await tx.shiftAssignment.count({
+          where: {
+            storeId: source.storeId,
+            shiftTemplateId: source.shiftTemplateId,
+            date: source.date,
+            employeeId: source.employeeId,
+          },
+        });
+        if (remainingSourceEmp === 0) {
+          await tx.shiftOvertime.deleteMany({
+            where: {
+              storeId: source.storeId,
+              shiftTemplateId: source.shiftTemplateId,
+              date: source.date,
+              employeeId: source.employeeId!,
+            },
+          });
+        }
+
+        if (targetAssignment.employeeId) {
+          const remainingTargetEmp = await tx.shiftAssignment.count({
+            where: {
+              storeId: input.targetStoreId,
+              shiftTemplateId: input.targetShiftTemplateId,
+              date: targetDateValue,
+              employeeId: targetAssignment.employeeId,
+            },
+          });
+          if (remainingTargetEmp === 0) {
+            await tx.shiftOvertime.deleteMany({
+              where: {
+                storeId: input.targetStoreId,
+                shiftTemplateId: input.targetShiftTemplateId,
+                date: targetDateValue,
+                employeeId: targetAssignment.employeeId,
+              },
+            });
+          }
+        }
+      }
       return;
     }
 
@@ -567,6 +682,27 @@ export async function moveAssignment(
     await tx.shiftAssignment.delete({
       where: { id: source.id },
     });
+
+    if (isDifferentShiftOrDate && source.employeeId) {
+      const remainingSourceEmp = await tx.shiftAssignment.count({
+        where: {
+          storeId: source.storeId,
+          shiftTemplateId: source.shiftTemplateId,
+          date: source.date,
+          employeeId: source.employeeId,
+        },
+      });
+      if (remainingSourceEmp === 0) {
+        await tx.shiftOvertime.deleteMany({
+          where: {
+            storeId: source.storeId,
+            shiftTemplateId: source.shiftTemplateId,
+            date: source.date,
+            employeeId: source.employeeId,
+          },
+        });
+      }
+    }
   });
 
   return {

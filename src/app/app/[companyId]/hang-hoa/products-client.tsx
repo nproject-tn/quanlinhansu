@@ -57,11 +57,12 @@ import {
   Boxes,
   Calculator,
 } from "lucide-react";
-import { cn } from "@/lib/utils";
+import { cn, formatThousandDots, parseThousandDots, parseThousandNumber } from "@/lib/utils";
 import { FastInfoTooltip } from "@/components/ui/fast-info-tooltip";
 import { ProductSearchCombobox } from "@/components/products/product-search-combobox";
 import { ProductTagPrintModal } from "@/components/products/product-tag-modal";
 import { BatchLabelPrintModal } from "@/components/products/batch-label-modal";
+import { PromotionsManager } from "@/components/promotions/promotions-manager";
 import type { CostType, PricingStrategy, CostBreakdown } from "@/lib/pricing-engine";
 import {
   generateSku,
@@ -308,20 +309,20 @@ export function ProductsClient({
   const searchParams = useSearchParams();
   const router = useRouter();
 
-  const tabParam = searchParams.get("tab") as "import" | "products" | "inventory" | null;
+  const tabParam = searchParams.get("tab") as "import" | "products" | "inventory" | "promotions" | null;
 
-  // 3 Sub-tabs Navigation: "import" (Nhập hàng) | "products" (Sản phẩm) | "inventory" (Tồn kho)
-  const [activeSubTab, setActiveSubTab] = useState<"import" | "products" | "inventory">(
-    tabParam && ["import", "products", "inventory"].includes(tabParam) ? tabParam : "products"
+  // 4 Sub-tabs Navigation: "import" (Nhập hàng) | "products" (Sản phẩm) | "inventory" (Tồn kho) | "promotions" (Khuyến mãi)
+  const [activeSubTab, setActiveSubTab] = useState<"import" | "products" | "inventory" | "promotions">(
+    tabParam && ["import", "products", "inventory", "promotions"].includes(tabParam) ? tabParam : "products"
   );
 
   useEffect(() => {
-    if (tabParam && ["import", "products", "inventory"].includes(tabParam)) {
+    if (tabParam && ["import", "products", "inventory", "promotions"].includes(tabParam)) {
       setActiveSubTab(tabParam);
     }
   }, [tabParam]);
 
-  const handleSubTabChange = (tab: "import" | "products" | "inventory") => {
+  const handleSubTabChange = (tab: "import" | "products" | "inventory" | "promotions") => {
     setActiveSubTab(tab);
     const params = new URLSearchParams(searchParams.toString());
     params.set("tab", tab);
@@ -345,6 +346,55 @@ export function ProductsClient({
     unitFixedCost?: number;
   }>(`/api/finance/fixed-costs`, fetcher);
   const unitFixedCost = fixedCostsData?.unitFixedCost || 0;
+
+  // Cấu hình Thuế & Phí sàn các kênh bán (cập nhật trực tiếp từ tab Thuế & Phí Sàn)
+  const { data: feeConfigsData } = useSWR<{ configs?: any[] }>(`/api/channel-fee-configs`, fetcher);
+  const channelFeeSummary = useMemo(() => {
+    const cfgs = feeConfigsData?.configs || [];
+    const posCfg = cfgs.find((f: any) => f.channel === "POS_STORE");
+    const shopeeCfg =
+      cfgs.find((f: any) => f.channel === "SHOPEE" && f.subType === "STANDARD") ||
+      cfgs.find((f: any) => f.channel === "SHOPEE");
+    const tiktokCfg =
+      cfgs.find((f: any) => f.channel === "TIKTOK_SHOP" && f.subType === "STANDARD") ||
+      cfgs.find((f: any) => f.channel === "TIKTOK_SHOP");
+
+    const posTaxRate = posCfg
+      ? (posCfg.vatRate ?? 0.01) +
+        (posCfg.personalTaxRate ?? 0.005) +
+        (posCfg.transactionFeeRate || 0) +
+        (posCfg.fixedFeeRate || 0)
+      : 0.015;
+    const shopeeRate = shopeeCfg
+      ? (shopeeCfg.vatRate ?? 0.01) +
+        (shopeeCfg.personalTaxRate ?? 0.005) +
+        (shopeeCfg.transactionFeeRate ?? 0.06) +
+        (shopeeCfg.fixedFeeRate ?? 0.16)
+      : 0.235;
+    const shopeeFixedAdd = shopeeCfg
+      ? (shopeeCfg.infrastructureFee ?? 3000) + (shopeeCfg.hasPiShip ? (shopeeCfg.piShipFee ?? 2700) : 0)
+      : 5700;
+    const tiktokRate = tiktokCfg
+      ? (tiktokCfg.vatRate ?? 0.01) +
+        (tiktokCfg.personalTaxRate ?? 0.005) +
+        (tiktokCfg.transactionFeeRate ?? 0.05) +
+        (tiktokCfg.fixedFeeRate ?? 0.1)
+      : 0.165;
+    const tiktokFixedAdd = tiktokCfg
+      ? (tiktokCfg.infrastructureFee ?? 3000) + (tiktokCfg.hasPiShip ? (tiktokCfg.piShipFee ?? 1620) : 0)
+      : 3000;
+
+    return {
+      posTaxRate,
+      posTaxPercent: Math.round(posTaxRate * 1000) / 10,
+      shopeeRate,
+      shopeePercent: Math.round(shopeeRate * 1000) / 10,
+      shopeeFixedAdd,
+      tiktokRate,
+      tiktokPercent: Math.round(tiktokRate * 1000) / 10,
+      tiktokFixedAdd,
+    };
+  }, [feeConfigsData]);
 
 
   const products = useMemo(() => {
@@ -705,17 +755,17 @@ export function ProductsClient({
 
       const marginRate = (parseFloat(poClusterMargins[cl.key] || poTargetMargin || "30") || 30) / 100;
 
-      // Giá bán gợi ý Cửa hàng (POS) & Web (+ chi phí cố định phân bổ)
+      // Giá bán gợi ý Cửa hàng (POS) & Web (+ chi phí cố định phân bổ + thuế POS/Web)
       const posWebCostWithFixed = unitCostAvg + unitFixedCost;
-      const posDenom = 1 - marginRate;
+      const posDenom = 1 - (channelFeeSummary.posTaxRate + marginRate);
       const suggestedPosPrice = posDenom > 0.05
         ? Math.ceil((posWebCostWithFixed / posDenom) / 1000) * 1000
         : unitCostAvg * 1.5;
 
-      // Giá bán gợi ý Sàn TMĐT (Shopee: bù 23.5% phí sàn & thuế)
-      const shopeeDenom = 1 - (0.235 + marginRate);
+      // Giá bán gợi ý Sàn TMĐT (Shopee: bù phí sàn & thuế)
+      const shopeeDenom = 1 - (channelFeeSummary.shopeeRate + marginRate);
       const suggestedShopeePrice = shopeeDenom > 0.05
-        ? Math.ceil(((unitCostAvg + 5700) / shopeeDenom) / 1000) * 1000
+        ? Math.ceil(((unitCostAvg + channelFeeSummary.shopeeFixedAdd) / shopeeDenom) / 1000) * 1000
         : Math.round(suggestedPosPrice * 1.25);
 
       return {
@@ -731,7 +781,7 @@ export function ProductsClient({
         suggestedShopeePrice,
       };
     });
-  }, [poItems, poClusterCosts, poClusterMargins, poTargetMargin, unitFixedCost, getClusterKey]);
+  }, [poItems, poClusterCosts, poClusterMargins, poTargetMargin, unitFixedCost, channelFeeSummary, getClusterKey]);
 
   // Tổng hợp toàn bộ đơn đặt hàng NSX
   const poOverallSummary = useMemo(() => {
@@ -845,10 +895,14 @@ export function ProductsClient({
             const finalUnitCost = directUnit > 0 ? (directUnit + clusterSharePerUnit) : (cl?.unitCostAvg || 0);
 
             const clMargin = cl?.marginRate || 0.3;
-            const denom = 1 - clMargin;
+            const denom = 1 - (channelFeeSummary.posTaxRate + clMargin);
             const itemSuggPrice = denom > 0.05
               ? Math.ceil(((finalUnitCost + unitFixedCost) / denom) / 1000) * 1000
               : (cl?.suggestedPosPrice || finalUnitCost * 1.5);
+            const shopeeDenom = 1 - (channelFeeSummary.shopeeRate + clMargin);
+            const itemShopeePrice = shopeeDenom > 0.05
+              ? Math.ceil(((finalUnitCost + channelFeeSummary.shopeeFixedAdd) / shopeeDenom) / 1000) * 1000
+              : Math.round(itemSuggPrice * 1.25);
 
             return {
               productId: item.productId || undefined,
@@ -862,6 +916,11 @@ export function ProductsClient({
               unitCost: finalUnitCost,
               totalCost: finalUnitCost * item.orderQuantity,
               suggestedPrice: itemSuggPrice,
+              channelPrices: {
+                POS_STORE: itemSuggPrice,
+                WEBSITE: itemSuggPrice,
+                SHOPEE: itemShopeePrice,
+              },
             };
           }),
         }),
@@ -874,14 +933,24 @@ export function ProductsClient({
 
       const resData = await res.json();
       const createdPo = resData.order;
+      const alerts = Array.isArray(resData.priceAlerts) ? resData.priceAlerts : [];
       await mutatePos();
       await mutate();
 
-      notify({
-        tone: "success",
-        title: "Tạo phiếu đặt NSX thành công",
-        body: `Phiếu ${code} (${validItems.length} mặt hàng - Tổng ${totalQty} cái) đã tạo cho ${poMfrName}. Đã cập nhật giá gợi ý cho các sản phẩm.`,
-      });
+      if (alerts.length > 0) {
+        setPoPriceVarianceAlerts(alerts);
+        notify({
+          tone: "warning",
+          title: `⚠️ Cảnh báo biến động giá nhập (${alerts.length} biến thể)`,
+          body: `Giá nhập thực tế trên phiếu ${code} chênh lệch lớn so với giá nhập cơ sở ban đầu. Vui lòng kiểm tra bảng cảnh báo giá bán mới!`,
+        });
+      } else {
+        notify({
+          tone: "success",
+          title: "Tạo phiếu đặt NSX thành công",
+          body: `Phiếu ${code} (${validItems.length} mặt hàng - Tổng ${totalQty} cái) đã tạo cho ${poMfrName}. Đã cập nhật giá gợi ý cho các sản phẩm.`,
+        });
+      }
       setShowAddPoModal(false);
 
       // Reset Form
@@ -889,12 +958,14 @@ export function ProductsClient({
       setPoClusterCosts({});
       setPoClusterMargins({});
       setPoClusterBatchInputs({});
-      setPoTargetMargin("25");
+      setPoTargetMargin("30");
 
-      // Prompt to print Batch Labels immediately
-      setSelectedPoForBatchLabel(createdPo);
-      setBatchLabelConfig((prev) => ({ ...prev, printQuantity: totalQty }));
-      setShowBatchLabelModal(true);
+      // Prompt to print Batch Labels immediately (only if no critical price alert modal is open, or after user reviews it)
+      if (alerts.length === 0) {
+        setSelectedPoForBatchLabel(createdPo);
+        setBatchLabelConfig((prev) => ({ ...prev, printQuantity: totalQty }));
+        setShowBatchLabelModal(true);
+      }
 
       // Reset Form
       setPoMfrName("");
@@ -905,9 +976,36 @@ export function ProductsClient({
     }
   };
 
-  // Quick Apply Suggested Selling Price
-  const handleQuickApplySuggestedPrice = async (group: any, price: number) => {
+  // Quick Apply Suggested Selling Price (supports distinct per-variant costPrice -> suggestedPrice!)
+  const handleQuickApplySuggestedPrice = async (group: any, fallbackPrice: number) => {
     try {
+      const variantPricingPayload = (group.variants || []).map((v: Product) => {
+        const vCost = v.costPrice || 0;
+        const vMargin = v.targetMargin || 0.3;
+        const vEst = computeEstimatedChannelPricing(vCost, vMargin);
+        const vSuggestedPos =
+          (vCost > 0 ? vEst.suggestedPosPrice : 0) ||
+          (v.suggestedPrice && v.suggestedPrice > 0 ? v.suggestedPrice : 0) ||
+          fallbackPrice;
+        const vBd =
+          v.costBreakdown && typeof v.costBreakdown === "object"
+            ? { ...(v.costBreakdown as any), hasCostVarianceAlert: false }
+            : undefined;
+        return {
+          id: v.id,
+          sellingPrice: vSuggestedPos,
+          suggestedPrice: vSuggestedPos,
+          channelPrices: vEst.channelPrices || v.channelPrices,
+          ...(vBd ? { costBreakdown: vBd } : {}),
+        };
+      });
+
+      const sampleBreakdown = group.variants[0]?.costBreakdown;
+      const cleanedBreakdown =
+        sampleBreakdown && typeof sampleBreakdown === "object"
+          ? { ...sampleBreakdown, hasCostVarianceAlert: false }
+          : undefined;
+
       const res = await fetch("/api/products/batch-update", {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
@@ -916,14 +1014,23 @@ export function ProductsClient({
           subcategoryId: group.subcategory.id,
           itemCode: group.itemCode,
           colorCode: group.colorCode || undefined,
-          sellingPrice: price,
+          sellingPrice: fallbackPrice,
+          ...(cleanedBreakdown ? { costBreakdown: cleanedBreakdown } : {}),
+          variantPricing: variantPricingPayload,
         }),
       });
       if (!res.ok) throw new Error("Cập nhật giá thất bại");
+      const prices = variantPricingPayload.map((vp: any) => vp.sellingPrice).filter((p: number) => p > 0);
+      const minApplied = prices.length > 0 ? Math.min(...prices) : fallbackPrice;
+      const maxApplied = prices.length > 0 ? Math.max(...prices) : fallbackPrice;
+      const appliedText =
+        minApplied === maxApplied
+          ? `${minApplied.toLocaleString("vi-VN")} ₫`
+          : `${minApplied.toLocaleString("vi-VN")} - ${maxApplied.toLocaleString("vi-VN")} ₫`;
       notify({
         tone: "success",
         title: "Đã cập nhật giá bán",
-        body: `Đã áp dụng giá bán ${price.toLocaleString("vi-VN")} ₫ cho dòng sản phẩm "${group.name}"`,
+        body: `Đã áp dụng giá bán ${appliedText} cho dòng sản phẩm "${group.name}"`,
       });
       mutate();
     } catch (err: any) {
@@ -933,11 +1040,17 @@ export function ProductsClient({
 
   const handleQuickApplyVariantSuggestedPrice = async (variant: Product, price: number) => {
     try {
+      const cleanedBreakdown =
+        variant.costBreakdown && typeof variant.costBreakdown === "object"
+          ? { ...variant.costBreakdown, hasCostVarianceAlert: false }
+          : undefined;
+
       const res = await fetch(`/api/products/${variant.id}`, {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           sellingPrice: price,
+          ...(cleanedBreakdown ? { costBreakdown: cleanedBreakdown } : {}),
         }),
       });
       if (!res.ok) throw new Error("Cập nhật giá thất bại");
@@ -1240,6 +1353,9 @@ export function ProductsClient({
     itemCode: string;
     colorName?: string | null;
     colorCode?: string | null;
+    tier1Label: string;
+    tier1ShortLabel: string;
+    tier2Label: string;
     baseSku: string;
     imageUrl?: string | null;
     totalQuantity: number;
@@ -1252,6 +1368,34 @@ export function ProductsClient({
     sizes: string[];
     variants: (Product & { incomingQuantity: number })[];
   };
+
+  // Helper to resolve dynamic classification tier labels from a product or list of variants
+  const getProductTierLabels = useCallback((p?: Product | null, variantsList?: Product[]) => {
+    const sourceProd =
+      (p?.classificationAttributes && Array.isArray(p.classificationAttributes) && p.classificationAttributes.length > 0 ? p : null) ||
+      variantsList?.find((v) => v.classificationAttributes && Array.isArray(v.classificationAttributes) && v.classificationAttributes.length > 0) ||
+      p;
+
+    const attrs =
+      sourceProd?.classificationAttributes && Array.isArray(sourceProd.classificationAttributes)
+        ? sourceProd.classificationAttributes
+        : [];
+
+    const rawTier1 = attrs[0]?.groupName?.trim() || "";
+    const tier1Label = rawTier1 || "Màu sắc";
+    const tier1ShortLabel = rawTier1 || "Màu";
+
+    let tier2Label = "Size";
+    if (attrs.length >= 3) {
+      const g2 = attrs[1]?.groupName?.trim() || "Phân loại 2";
+      const g3 = attrs[2]?.groupName?.trim() || "Phân loại 3";
+      tier2Label = `${g2} • ${g3}`;
+    } else if (attrs.length >= 2 && attrs[1]?.groupName?.trim()) {
+      tier2Label = attrs[1].groupName.trim();
+    }
+
+    return { tier1Label, tier1ShortLabel, tier2Label };
+  }, []);
 
   const getIncomingQtyForSku = useCallback(
     (sku: string, name: string, colorName?: string | null, sizeName?: string | null) => {
@@ -1308,6 +1452,7 @@ export function ProductsClient({
       let group = groupsMap.get(key);
 
       if (!group) {
+        const { tier1Label, tier1ShortLabel, tier2Label } = getProductTierLabels(p);
         group = {
           key,
           name: p.name,
@@ -1319,6 +1464,9 @@ export function ProductsClient({
           itemCode: p.itemCode || "01",
           colorName: p.colorName || null,
           colorCode: p.colorCode || null,
+          tier1Label,
+          tier1ShortLabel,
+          tier2Label,
           baseSku: sku6Prefix,
           imageUrl: p.imageUrl,
           totalQuantity: 0,
@@ -1332,6 +1480,11 @@ export function ProductsClient({
           variants: [],
         };
         groupsMap.set(key, group);
+      } else if (group.tier1Label === "Màu sắc" && p.classificationAttributes && p.classificationAttributes.length > 0) {
+        const { tier1Label, tier1ShortLabel, tier2Label } = getProductTierLabels(p);
+        group.tier1Label = tier1Label;
+        group.tier1ShortLabel = tier1ShortLabel;
+        group.tier2Label = tier2Label;
       }
 
       const qty = p.quantity || 0;
@@ -1352,7 +1505,7 @@ export function ProductsClient({
     }
 
     return Array.from(groupsMap.values());
-  }, [filteredInventoryProducts, getIncomingQtyForSku]);
+  }, [filteredInventoryProducts, getIncomingQtyForSku, getProductTierLabels]);
 
   const [expandedInventoryGroups, setExpandedInventoryGroups] = useState<Record<string, boolean>>({});
 
@@ -1417,16 +1570,99 @@ export function ProductsClient({
   // Pricing Form State for Add Product
   const [addCostType, setAddCostType] = useState<CostType>("PURCHASED");
   const [addCostBreakdown, setAddCostBreakdown] = useState<CostBreakdown | undefined>(undefined);
-  const [addTargetMargin, setAddTargetMargin] = useState<number>(0.25);
+  const [addTargetMargin, setAddTargetMargin] = useState<number>(0.3);
+  const [addTargetMarginStr, setAddTargetMarginStr] = useState<string>("30");
   const [addPricingStrategy, setAddPricingStrategy] = useState<PricingStrategy>("MARGIN");
   const [addChannelPrices, setAddChannelPrices] = useState<Record<string, number> | undefined>(undefined);
+  const [addVariantPrices, setAddVariantPrices] = useState<
+    Record<string, { costPrice: string; sellingPrice: string; isAutoSelling?: boolean }>
+  >({});
 
   // Pricing Form State for Edit Group / Variant
   const [editCostType, setEditCostType] = useState<CostType>("PURCHASED");
   const [editCostBreakdown, setEditCostBreakdown] = useState<CostBreakdown | undefined>(undefined);
-  const [editTargetMargin, setEditTargetMargin] = useState<number>(0.25);
+  const [editTargetMargin, setEditTargetMargin] = useState<number>(0.3);
+  const [editTargetMarginStr, setEditTargetMarginStr] = useState<string>("30");
   const [editPricingStrategy, setEditPricingStrategy] = useState<PricingStrategy>("MARGIN");
   const [editChannelPrices, setEditChannelPrices] = useState<Record<string, number> | undefined>(undefined);
+  const [editVariantPrices, setEditVariantPrices] = useState<
+    Record<string, { costPrice: string; sellingPrice: string }>
+  >({});
+
+  // Helper: Tự động tính giá bán gợi ý các kênh (POS/Web & Sàn TMĐT) từ Giá nhập cơ sở + Thuế + Chi phí cố định
+  const computeEstimatedChannelPricing = useCallback(
+    (baseCostInput: number, marginInput: number = 0.3) => {
+      const base = Math.max(0, Number(baseCostInput) || 0);
+      if (base <= 0) {
+        return {
+          baseCost: 0,
+          marginRate: marginInput,
+          suggestedPosPrice: 0,
+          suggestedShopeePrice: 0,
+          suggestedTiktokPrice: 0,
+          channelPrices: undefined as Record<string, number> | undefined,
+        };
+      }
+      const marginRate = Math.min(0.85, Math.max(0.05, Number(marginInput) || 0.3));
+
+      // 1. Kênh Cửa hàng (POS) & Website (+ chi phí cố định phân bổ + thuế POS/Web tùy chỉnh ở tab Thuế)
+      const posWebCostWithFixed = base + unitFixedCost;
+      const posDenom = 1 - (channelFeeSummary.posTaxRate + marginRate);
+      const suggestedPosPrice =
+        posDenom > 0.05
+          ? Math.ceil(posWebCostWithFixed / posDenom / 1000) * 1000
+          : Math.ceil((base * 1.5) / 1000) * 1000;
+
+      // 2. Kênh Sàn TMĐT Shopee (bù phí sàn + thuế + phí hạ tầng/PiShip)
+      const shopeeDenom = 1 - (channelFeeSummary.shopeeRate + marginRate);
+      const suggestedShopeePrice =
+        shopeeDenom > 0.05
+          ? Math.ceil((base + channelFeeSummary.shopeeFixedAdd) / shopeeDenom / 1000) * 1000
+          : Math.ceil((suggestedPosPrice * 1.28) / 1000) * 1000;
+
+      // 3. Kênh TikTok Shop (bù phí sàn + thuế)
+      const tiktokDenom = 1 - (channelFeeSummary.tiktokRate + marginRate);
+      const suggestedTiktokPrice =
+        tiktokDenom > 0.05
+          ? Math.ceil((base + channelFeeSummary.tiktokFixedAdd) / tiktokDenom / 1000) * 1000
+          : Math.ceil((suggestedPosPrice * 1.2) / 1000) * 1000;
+
+      return {
+        baseCost: base,
+        marginRate,
+        suggestedPosPrice,
+        suggestedShopeePrice,
+        suggestedTiktokPrice,
+        channelPrices: {
+          POS_STORE: suggestedPosPrice,
+          WEBSITE: suggestedPosPrice,
+          SHOPEE: suggestedShopeePrice,
+          TIKTOK_SHOP: suggestedTiktokPrice,
+        },
+      };
+    },
+    [unitFixedCost, channelFeeSummary]
+  );
+
+  const addEstimatedPricing = useMemo(
+    () => computeEstimatedChannelPricing(parseFloat(costPrice) || 0, addTargetMargin),
+    [computeEstimatedChannelPricing, costPrice, addTargetMargin]
+  );
+
+  // Modal Cảnh báo chênh lệch Giá Nhập Thực Tế so với Giá Nhắm Chừng Ban Đầu khi tạo PO
+  const [poPriceVarianceAlerts, setPoPriceVarianceAlerts] = useState<
+    Array<{
+      productId: string;
+      sku: string;
+      productName: string;
+      oldCostPrice: number;
+      newCostPrice: number;
+      diffAmount: number;
+      diffPercent: number;
+      newSuggestedPrice: number;
+      newSuggestedShopeePrice: number;
+    }>
+  >([]);
 
   // Custom Dropdown Open States
   const [openBrandDropdown, setOpenBrandDropdown] = useState(false);
@@ -1468,6 +1704,36 @@ export function ProductsClient({
           options: g.options,
         }));
 
+      // Build per-variant pricing overrides if entered in Bảng xem trước biến thể SKU
+      const variantPricesPayload: Record<
+        string,
+        { costPrice: number; sellingPrice: number; suggestedPrice: number; channelPrices?: Record<string, number> }
+      > = {};
+      if (addPricingMode === "MANUAL" && previewData.previewVariants && previewData.previewVariants.length > 0) {
+        const defaultCostNum = parseFloat(costPrice) || 0;
+        const defaultSellingNum = parseFloat(sellingPrice) || 0;
+        for (const pv of previewData.previewVariants) {
+          const customEntry = addVariantPrices[pv.combinationName] || addVariantPrices[pv.sku];
+          if (customEntry && (customEntry.costPrice !== "" || customEntry.sellingPrice !== "")) {
+            const vCost = customEntry.costPrice !== "" ? parseFloat(customEntry.costPrice) || 0 : defaultCostNum;
+            const vEst = computeEstimatedChannelPricing(vCost, addTargetMargin);
+            const vSelling =
+              customEntry.sellingPrice !== ""
+                ? parseFloat(customEntry.sellingPrice) || 0
+                : customEntry.costPrice !== ""
+                ? vEst.suggestedPosPrice
+                : defaultSellingNum;
+            variantPricesPayload[pv.sku] = {
+              costPrice: vCost,
+              sellingPrice: vSelling,
+              suggestedPrice: vEst.suggestedPosPrice || 0,
+              channelPrices: vEst.channelPrices,
+            };
+            variantPricesPayload[pv.combinationName] = variantPricesPayload[pv.sku];
+          }
+        }
+      }
+
       const res = await fetch("/api/products", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -1492,7 +1758,9 @@ export function ProductsClient({
           costBreakdown: addCostBreakdown,
           targetMargin: addTargetMargin,
           pricingStrategy: addPricingStrategy,
-          channelPrices: addChannelPrices,
+          suggestedPrice: addEstimatedPricing.suggestedPosPrice || 0,
+          channelPrices: addEstimatedPricing.channelPrices || addChannelPrices,
+          variantPrices: Object.keys(variantPricesPayload).length > 0 ? variantPricesPayload : undefined,
           imageUrl,
           description,
         }),
@@ -1966,9 +2234,11 @@ export function ProductsClient({
     setAddPricingMode("MANUAL");
     setAddCostType("PURCHASED");
     setAddCostBreakdown(undefined);
-    setAddTargetMargin(0.25);
+    setAddTargetMargin(0.3);
+    setAddTargetMarginStr("30");
     setAddPricingStrategy("MARGIN");
     setAddChannelPrices(undefined);
+    setAddVariantPrices({});
     setImageUrl("");
     setDescription("");
     setCatMode("SELECT");
@@ -2093,7 +2363,7 @@ export function ProductsClient({
     };
   }, [categoryName, subcategoryName, customCatLetter, customMatLetter, editCatLetter, editMatLetter, catMode, matMode, classificationGroups, manufacturerId, manufacturers, categoriesList, materialsList, products, name]);
 
-  // Grouped Products calculation for Tab Sản phẩm (Tách cụm theo Màu, trùng 6 ký tự đầu SKU)
+  // Grouped Products calculation for Tab Sản phẩm (Tách cụm theo Nhóm phân loại 1 / Màu, trùng 6 ký tự đầu SKU)
   type GroupItemType = {
     key: string;
     name: string;
@@ -2106,11 +2376,16 @@ export function ProductsClient({
     itemCode: string;
     colorName?: string | null;
     colorCode?: string | null;
+    tier1Label: string;
+    tier1ShortLabel: string;
+    tier2Label: string;
     baseSku: string;
     imageUrl?: string | null;
     variants: Product[];
     colors: string[];
     sizes: string[];
+    minCost: number;
+    maxCost: number;
     minPrice: number;
     maxPrice: number;
   };
@@ -2132,6 +2407,11 @@ export function ProductsClient({
   const [editDescription, setEditDescription] = useState("");
   const [isEditSubmitting, setIsEditSubmitting] = useState(false);
 
+  const editEstimatedPricing = useMemo(
+    () => computeEstimatedChannelPricing(parseFloat(editCostPrice) || 0, editTargetMargin),
+    [computeEstimatedChannelPricing, editCostPrice, editTargetMargin]
+  );
+
   const openGroupEdit = (g: GroupItemType) => {
     setEditingGroup(g);
     setEditName(g.name);
@@ -2147,9 +2427,19 @@ export function ProductsClient({
     setEditSellingPrice(String(g.variants[0]?.sellingPrice || 0));
     setEditCostType((g.variants[0] as any)?.costType || "PURCHASED");
     setEditCostBreakdown((g.variants[0] as any)?.costBreakdown || undefined);
-    setEditTargetMargin((g.variants[0] as any)?.targetMargin ?? 0.25);
+    const groupMargin = (g.variants[0] as any)?.targetMargin ?? 0.3;
+    setEditTargetMargin(groupMargin);
+    setEditTargetMarginStr(String(Math.round(groupMargin * 100)));
     setEditPricingStrategy((g.variants[0] as any)?.pricingStrategy || "MARGIN");
     setEditChannelPrices((g.variants[0] as any)?.channelPrices || undefined);
+    const vpInit: Record<string, { costPrice: string; sellingPrice: string }> = {};
+    for (const v of g.variants) {
+      vpInit[v.id] = {
+        costPrice: String(v.costPrice || 0),
+        sellingPrice: String(v.sellingPrice || 0),
+      };
+    }
+    setEditVariantPrices(vpInit);
     setEditImageUrl(g.imageUrl || "");
     setEditDescription(g.variants[0]?.description || "");
   };
@@ -2166,7 +2456,9 @@ export function ProductsClient({
     setEditSellingPrice(String(v.sellingPrice));
     setEditCostType(v.costType || "PURCHASED");
     setEditCostBreakdown(v.costBreakdown || undefined);
-    setEditTargetMargin(v.targetMargin ?? 0.25);
+    const variantMargin = v.targetMargin ?? 0.3;
+    setEditTargetMargin(variantMargin);
+    setEditTargetMarginStr(String(Math.round(variantMargin * 100)));
     setEditPricingStrategy(v.pricingStrategy || "MARGIN");
     setEditChannelPrices(v.channelPrices || undefined);
     setEditImageUrl(v.imageUrl || "");
@@ -2179,6 +2471,38 @@ export function ProductsClient({
 
     setIsEditSubmitting(true);
     try {
+      const nextCost = parseFloat(editCostPrice) || 0;
+      const computedPricing = computeEstimatedChannelPricing(nextCost, editTargetMargin);
+      const nextSuggested =
+        nextCost > 0
+          ? computedPricing.suggestedPosPrice
+          : editingGroup.variants.find((v) => (v.suggestedPrice || 0) > 0)?.suggestedPrice || 0;
+      const cleanedBreakdown =
+        editCostBreakdown && typeof editCostBreakdown === "object"
+          ? { ...(editCostBreakdown as any), hasCostVarianceAlert: false }
+          : undefined;
+
+      // Build per-variant pricing payload so each variant keeps or updates its individual cost & selling price
+      const variantPricingPayload = editingGroup.variants.map((v) => {
+        const vp = editVariantPrices[v.id];
+        const vCost = vp !== undefined ? parseFloat(vp.costPrice) || 0 : nextCost;
+        const vSelling = vp !== undefined ? parseFloat(vp.sellingPrice) || 0 : parseFloat(editSellingPrice) || 0;
+        const vEst = computeEstimatedChannelPricing(vCost, editTargetMargin);
+        const vSuggested = vCost > 0 ? vEst.suggestedPosPrice : v.suggestedPrice || 0;
+        const vBd =
+          v.costBreakdown && typeof v.costBreakdown === "object"
+            ? { ...(v.costBreakdown as any), hasCostVarianceAlert: false }
+            : cleanedBreakdown;
+        return {
+          id: v.id,
+          costPrice: vCost,
+          sellingPrice: vSelling,
+          suggestedPrice: vSuggested,
+          channelPrices: vEst.channelPrices || v.channelPrices,
+          costBreakdown: vBd,
+        };
+      });
+
       const res = await fetch("/api/products/batch-update", {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
@@ -2191,13 +2515,15 @@ export function ProductsClient({
           brandName: editBrandName,
           collectionId: editCollectionId || null,
           unit: editUnit,
-          costPrice: parseFloat(editCostPrice) || 0,
+          costPrice: nextCost,
           sellingPrice: parseFloat(editSellingPrice) || 0,
           costType: editCostType,
-          costBreakdown: editCostBreakdown,
+          costBreakdown: cleanedBreakdown,
           targetMargin: editTargetMargin,
           pricingStrategy: editPricingStrategy,
-          channelPrices: editChannelPrices,
+          suggestedPrice: nextSuggested,
+          channelPrices: computedPricing.channelPrices || editChannelPrices,
+          variantPricing: variantPricingPayload,
           imageUrl: editImageUrl,
           description: editDescription,
           colorsInput: editColorsInput,
@@ -2224,6 +2550,15 @@ export function ProductsClient({
 
     setIsEditSubmitting(true);
     try {
+      const nextCost = parseFloat(editCostPrice) || 0;
+      const computedPricing = computeEstimatedChannelPricing(nextCost, editTargetMargin);
+      const nextSuggested =
+        nextCost > 0 ? computedPricing.suggestedPosPrice : editingVariant.suggestedPrice || 0;
+      const cleanedBreakdown =
+        editCostBreakdown && typeof editCostBreakdown === "object"
+          ? { ...(editCostBreakdown as any), hasCostVarianceAlert: false }
+          : undefined;
+
       const res = await fetch(`/api/products/${editingVariant.id}`, {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
@@ -2234,13 +2569,14 @@ export function ProductsClient({
           colorName: editColorName,
           sizeName: editSizeName,
           unit: editUnit,
-          costPrice: parseFloat(editCostPrice) || 0,
+          costPrice: nextCost,
           sellingPrice: parseFloat(editSellingPrice) || 0,
           costType: editCostType,
-          costBreakdown: editCostBreakdown,
+          costBreakdown: cleanedBreakdown,
           targetMargin: editTargetMargin,
           pricingStrategy: editPricingStrategy,
-          channelPrices: editChannelPrices,
+          suggestedPrice: nextSuggested,
+          channelPrices: computedPricing.channelPrices || editChannelPrices,
           imageUrl: editImageUrl,
           description: editDescription,
         }),
@@ -2282,6 +2618,91 @@ export function ProductsClient({
   }, [products, selectedCatId, selectedCollectionId, search]);
 
   const [groupImages, setGroupImages] = useState<Record<string, string>>({});
+  const [uploadingGroupKey, setUploadingGroupKey] = useState<string | null>(null);
+  const [brokenImages, setBrokenImages] = useState<Record<string, boolean>>({});
+
+  const handleUploadGroupImage = async (
+    g: {
+      key: string;
+      name: string;
+      category: { id: string };
+      subcategory: { id: string };
+      itemCode: string;
+      colorCode?: string | null;
+      colorName?: string | null;
+      tier1ShortLabel: string;
+    },
+    file: File
+  ) => {
+    if (!canEdit) return;
+
+    // 1. Immediate optimistic preview in UI
+    const reader = new FileReader();
+    reader.onload = (ev) => {
+      if (ev.target?.result) {
+        const previewDataUrl = ev.target.result as string;
+        setGroupImages((prev) => ({ ...prev, [g.key]: previewDataUrl }));
+        setBrokenImages((prev) => ({ ...prev, [previewDataUrl]: false }));
+      }
+    };
+    reader.readAsDataURL(file);
+
+    setUploadingGroupKey(g.key);
+    try {
+      // 2. Upload to /api/upload/s3 (WebP optimization & persistent file/S3 storage)
+      const formData = new FormData();
+      formData.append("file", file);
+
+      const uploadRes = await fetch("/api/upload/s3", {
+        method: "POST",
+        body: formData,
+      });
+
+      const uploadData = await uploadRes.json();
+      if (!uploadRes.ok || !uploadData.url) {
+        throw new Error(uploadData.error || "Lỗi tải ảnh lên máy chủ");
+      }
+
+      const uploadedUrl = uploadData.url as string;
+
+      // 3. Persist imageUrl to Database for all variants in this product group
+      const saveRes = await fetch("/api/products/batch-update", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          categoryId: g.category.id,
+          subcategoryId: g.subcategory.id,
+          itemCode: g.itemCode,
+          colorCode: g.colorCode || undefined,
+          imageUrl: uploadedUrl,
+        }),
+      });
+
+      const saveData = await saveRes.json();
+      if (!saveRes.ok) {
+        throw new Error(saveData.error || "Không thể lưu ảnh sản phẩm vào cơ sở dữ liệu");
+      }
+
+      setGroupImages((prev) => ({ ...prev, [g.key]: uploadedUrl }));
+      setBrokenImages((prev) => ({ ...prev, [uploadedUrl]: false }));
+      await mutate();
+
+      const groupTitle = g.colorName ? `${g.name} (${g.tier1ShortLabel}: ${g.colorName})` : g.name;
+      notify({
+        tone: "success",
+        title: "Đã lưu ảnh sản phẩm",
+        body: `Đã cập nhật ảnh minh họa cho "${groupTitle}"`,
+      });
+    } catch (err: any) {
+      notify({
+        tone: "error",
+        title: "Lỗi lưu ảnh",
+        body: err.message || "Không thể lưu ảnh sản phẩm",
+      });
+    } finally {
+      setUploadingGroupKey(null);
+    }
+  };
 
   const groupedProducts = useMemo(() => {
     const groupsMap = new Map<string, GroupItemType>();
@@ -2296,6 +2717,7 @@ export function ProductsClient({
       let group = groupsMap.get(key);
 
       if (!group) {
+        const { tier1Label, tier1ShortLabel, tier2Label } = getProductTierLabels(p);
         group = {
           key,
           name: p.name,
@@ -2308,29 +2730,102 @@ export function ProductsClient({
           itemCode: p.itemCode || "01",
           colorName: p.colorName || null,
           colorCode: p.colorCode || null,
+          tier1Label,
+          tier1ShortLabel,
+          tier2Label,
           baseSku: sku6Prefix,
           imageUrl: p.imageUrl,
           variants: [],
           colors: [],
           sizes: [],
+          minCost: p.costPrice || 0,
+          maxCost: p.costPrice || 0,
           minPrice: p.sellingPrice,
           maxPrice: p.sellingPrice,
         };
         groupsMap.set(key, group);
+      } else if (group.tier1Label === "Màu sắc" && p.classificationAttributes && p.classificationAttributes.length > 0) {
+        const { tier1Label, tier1ShortLabel, tier2Label } = getProductTierLabels(p);
+        group.tier1Label = tier1Label;
+        group.tier1ShortLabel = tier1ShortLabel;
+        group.tier2Label = tier2Label;
       }
 
       group.variants.push(p);
       if (p.imageUrl && !group.imageUrl) group.imageUrl = p.imageUrl;
       if (p.colorName && !group.colors.includes(p.colorName)) group.colors.push(p.colorName);
       if (p.sizeName && !group.sizes.includes(p.sizeName)) group.sizes.push(p.sizeName);
+      const pCost = p.costPrice || 0;
+      if (pCost < group.minCost) group.minCost = pCost;
+      if (pCost > group.maxCost) group.maxCost = pCost;
       if (p.sellingPrice < group.minPrice) group.minPrice = p.sellingPrice;
       if (p.sellingPrice > group.maxPrice) group.maxPrice = p.sellingPrice;
     }
     return Array.from(groupsMap.values());
-  }, [filteredProducts]);
+  }, [filteredProducts, getProductTierLabels]);
 
   return (
     <div className="space-y-6">
+      {/* ========================================================================= */}
+      {/* TOP SUB-TAB NAVIGATION (NHẬP HÀNG | SẢN PHẨM | TỒN KHO | KHUYẾN MÃI)     */}
+      {/* ========================================================================= */}
+      <div className="flex items-center gap-1.5 p-1 bg-slate-100 dark:bg-[#1E1E22] rounded-2xl border border-slate-200/80 dark:border-neutral-800 w-fit flex-wrap">
+        <button
+          type="button"
+          onClick={() => handleSubTabChange("import")}
+          className={cn(
+            "flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs font-bold transition-all",
+            activeSubTab === "import"
+              ? "bg-white dark:bg-neutral-800 text-slate-900 dark:text-white shadow-sm"
+              : "text-slate-500 hover:text-slate-900 dark:hover:text-white"
+          )}
+        >
+          <Truck className="w-4 h-4 text-blue-500" />
+          Nhập hàng
+        </button>
+
+        <button
+          type="button"
+          onClick={() => handleSubTabChange("products")}
+          className={cn(
+            "flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs font-bold transition-all",
+            activeSubTab === "products"
+              ? "bg-white dark:bg-neutral-800 text-slate-900 dark:text-white shadow-sm"
+              : "text-slate-500 hover:text-slate-900 dark:hover:text-white"
+          )}
+        >
+          <Layers className="w-4 h-4 text-indigo-500" />
+          Sản phẩm
+        </button>
+
+        <button
+          type="button"
+          onClick={() => handleSubTabChange("inventory")}
+          className={cn(
+            "flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs font-bold transition-all",
+            activeSubTab === "inventory"
+              ? "bg-white dark:bg-neutral-800 text-slate-900 dark:text-white shadow-sm"
+              : "text-slate-500 hover:text-slate-900 dark:hover:text-white"
+          )}
+        >
+          <Boxes className="w-4 h-4 text-emerald-500" />
+          Tồn kho
+        </button>
+
+        <button
+          type="button"
+          onClick={() => handleSubTabChange("promotions")}
+          className={cn(
+            "flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs font-bold transition-all",
+            activeSubTab === "promotions"
+              ? "bg-white dark:bg-neutral-800 text-slate-900 dark:text-white shadow-sm"
+              : "text-slate-500 hover:text-slate-900 dark:hover:text-white"
+          )}
+        >
+          <Tag className="w-4 h-4 text-orange-500" />
+          Khuyến mãi
+        </button>
+      </div>
       {/* ========================================================================= */}
       {/* SUB-TAB 1: NHẬP HÀNG (QUẢN LÝ ĐẶT XƯỞNG, QC, IN TEM LÔ & CẢNH BÁO TRỄ HẠN)*/}
       {/* ========================================================================= */}
@@ -2724,13 +3219,16 @@ export function ProductsClient({
                                 <div className="flex items-center gap-3">
                                   {/* Product Thumbnail & Hover Upload Button */}
                                   {(() => {
-                                    const displayImg = groupImages[g.key] || g.imageUrl || g.variants.find((v) => v.imageUrl)?.imageUrl;
+                                    const rawDisplayImg = groupImages[g.key] || g.imageUrl || g.variants.find((v) => v.imageUrl)?.imageUrl;
+                                    const displayImg = rawDisplayImg && !brokenImages[rawDisplayImg] ? rawDisplayImg : null;
+                                    const isUploading = uploadingGroupKey === g.key;
                                     return (
                                       <div className="relative group/img shrink-0">
                                         {displayImg ? (
                                           <img
                                             src={displayImg}
                                             alt={g.name}
+                                            onError={() => setBrokenImages((prev) => ({ ...prev, [displayImg]: true }))}
                                             className="w-[58px] h-[58px] rounded-xl object-cover border border-slate-200 dark:border-neutral-700 shadow-sm bg-white dark:bg-[#202024]"
                                           />
                                         ) : (
@@ -2739,31 +3237,33 @@ export function ProductsClient({
                                             <span className="text-[9px] font-bold uppercase">Ảnh</span>
                                           </div>
                                         )}
-                                        <label
-                                          onClick={(e) => e.stopPropagation()}
-                                          className="absolute inset-0 bg-black/60 rounded-xl opacity-0 group-hover/img:opacity-100 transition-opacity flex flex-col items-center justify-center cursor-pointer text-white"
-                                          title="Click để tải/thay ảnh minh họa cho dòng SKU này"
-                                        >
-                                          <Camera className="h-4 w-4" />
-                                          <span className="text-[9px] font-medium mt-0.5">Đổi ảnh</span>
-                                          <input
-                                            type="file"
-                                            accept="image/*"
-                                            className="hidden"
-                                            onChange={(e) => {
-                                              const file = e.target.files?.[0];
-                                              if (file) {
-                                                const reader = new FileReader();
-                                                reader.onload = (ev) => {
-                                                  if (ev.target?.result) {
-                                                    setGroupImages((prev) => ({ ...prev, [g.key]: ev.target!.result as string }));
-                                                  }
-                                                };
-                                                reader.readAsDataURL(file);
-                                              }
-                                            }}
-                                          />
-                                        </label>
+                                        {canEdit && (
+                                          <label
+                                            onClick={(e) => e.stopPropagation()}
+                                            className={`absolute inset-0 bg-black/60 rounded-xl ${
+                                              isUploading ? "opacity-100" : "opacity-0 group-hover/img:opacity-100"
+                                            } transition-opacity flex flex-col items-center justify-center cursor-pointer text-white`}
+                                            title="Click để tải/thay ảnh minh họa cho dòng SKU này"
+                                          >
+                                            <Camera className={`h-4 w-4 ${isUploading ? "animate-pulse" : ""}`} />
+                                            <span className="text-[9px] font-medium mt-0.5">
+                                              {isUploading ? "Đang lưu..." : "Đổi ảnh"}
+                                            </span>
+                                            <input
+                                              type="file"
+                                              accept="image/*"
+                                              disabled={isUploading}
+                                              className="hidden"
+                                              onChange={(e) => {
+                                                const file = e.target.files?.[0];
+                                                if (file) {
+                                                  handleUploadGroupImage(g, file);
+                                                }
+                                                e.target.value = "";
+                                              }}
+                                            />
+                                          </label>
+                                        )}
                                       </div>
                                     );
                                   })()}
@@ -2778,7 +3278,7 @@ export function ProductsClient({
                                       <span className="truncate">{g.name}</span>
                                       {g.colorName && (
                                         <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-slate-100 dark:bg-[#28282C] border border-slate-200 dark:border-neutral-700 text-slate-800 dark:text-neutral-100 text-xs font-semibold">
-                                          Màu: {g.colorName} {g.colorCode ? `(${g.colorCode})` : ""}
+                                          {g.tier1ShortLabel}: {g.colorName} {g.colorCode ? `(${g.colorCode})` : ""}
                                         </span>
                                       )}
                                       {g.collectionName && (
@@ -2790,7 +3290,7 @@ export function ProductsClient({
                                       )}
                                     </div>
                                     <div className="text-xs text-slate-500 dark:text-neutral-400 font-normal flex items-center gap-1.5 mt-0.5 pl-6">
-                                      {g.sizes.length > 0 && <span>{g.sizes.length} size ({g.sizes.join(", ")})</span>}
+                                      {g.sizes.length > 0 && <span>{g.sizes.length} {g.tier2Label.toLowerCase()} ({g.sizes.join(", ")})</span>}
                                     </div>
                                   </div>
                                 </div>
@@ -2818,39 +3318,154 @@ export function ProductsClient({
                               </td>
 
                               <td className="px-6 py-4 text-right font-mono text-slate-600 dark:text-neutral-300">
-                                {g.variants[0]?.costPrice ? `${g.variants[0].costPrice.toLocaleString("vi-VN")} đ` : "—"}
+                                {(() => {
+                                  const v0 = g.variants[0];
+                                  const alertVariant = g.variants.find((v) => {
+                                    const bd = v.costBreakdown && typeof v.costBreakdown === "object" ? (v.costBreakdown as any) : null;
+                                    return !!bd?.hasCostVarianceAlert && bd?.previousEstimatedCost > 0;
+                                  });
+                                  const bd = alertVariant?.costBreakdown as any;
+                                  const hasAlert = !!bd?.hasCostVarianceAlert && bd?.previousEstimatedCost > 0;
+                                  const costDisplay =
+                                    g.minCost === 0 && g.maxCost === 0
+                                      ? "—"
+                                      : g.minCost === g.maxCost
+                                      ? `${g.minCost.toLocaleString("vi-VN")} đ`
+                                      : `${g.minCost.toLocaleString("vi-VN")} - ${g.maxCost.toLocaleString("vi-VN")} đ`;
+                                  return (
+                                    <div className="flex flex-col items-end">
+                                      <span>{costDisplay}</span>
+                                      {hasAlert && alertVariant && (
+                                        <span
+                                          className="mt-0.5 inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-rose-50 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-800/60 text-[10px] font-sans font-bold text-rose-600 dark:text-rose-400"
+                                          title={`Giá nhập thực tế (${alertVariant.costPrice.toLocaleString("vi-VN")}đ) chênh lệch so với giá nhập cơ sở ban đầu (${Number(bd.previousEstimatedCost).toLocaleString("vi-VN")}đ)`}
+                                        >
+                                          <AlertTriangle className="h-2.5 w-2.5 shrink-0" />
+                                          {bd.costVarianceAmount > 0 ? "+" : ""}
+                                          {bd.costVariancePercent}% (Dự kiến: {Number(bd.previousEstimatedCost).toLocaleString("vi-VN")}đ)
+                                        </span>
+                                      )}
+                                    </div>
+                                  );
+                                })()}
                               </td>
 
                               <td className="px-6 py-4 text-right">
-                                <div className="font-mono font-bold text-emerald-600 dark:text-emerald-400">
-                                  {g.minPrice === 0 && g.maxPrice === 0 ? (
-                                    <span className="text-amber-600 dark:text-amber-400 font-sans text-xs px-2 py-0.5 rounded-full bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800/60 font-semibold">
-                                      Chờ đơn NSX định giá
-                                    </span>
-                                  ) : g.minPrice === g.maxPrice
-                                    ? `${g.minPrice.toLocaleString("vi-VN")} đ`
-                                    : `${g.minPrice.toLocaleString("vi-VN")} - ${g.maxPrice.toLocaleString("vi-VN")} đ`}
-                                </div>
-                                {g.variants[0]?.suggestedPrice && g.variants[0].suggestedPrice > 0 && g.variants[0].suggestedPrice !== g.variants[0].sellingPrice && (
-                                  <div className="flex items-center justify-end gap-1 mt-1">
-                                    <span className="text-[11px] font-semibold text-indigo-600 dark:text-indigo-400 bg-indigo-50 dark:bg-indigo-950/50 px-1.5 py-0.5 rounded border border-indigo-200/60 dark:border-indigo-800/60">
-                                      💡 Gợi ý: {g.variants[0].suggestedPrice.toLocaleString("vi-VN")} đ
-                                    </span>
-                                    {canEdit && (
-                                      <button
-                                        type="button"
-                                        onClick={(e) => {
-                                          e.stopPropagation();
-                                          handleQuickApplySuggestedPrice(g, g.variants[0].suggestedPrice!);
-                                        }}
-                                        title="Đồng ý bán theo giá gợi ý này"
-                                        className="text-[11px] font-bold text-white bg-indigo-600 hover:bg-indigo-700 px-1.5 py-0.5 rounded shadow-xs transition-colors flex items-center gap-0.5"
-                                      >
-                                        <Check className="h-3 w-3" /> Dùng giá này
-                                      </button>
-                                    )}
-                                  </div>
-                                )}
+                                {(() => {
+                                  const v0 = g.variants[0];
+                                  const suggPosList: number[] = [];
+                                  const suggShopeeList: number[] = [];
+                                  let anyMismatch = false;
+                                  let hasAlert = false;
+
+                                  for (const v of g.variants) {
+                                    const vCost = v.costPrice || 0;
+                                    const vMargin = v.targetMargin || 0.3;
+                                    const est = computeEstimatedChannelPricing(vCost, vMargin);
+                                    const vSuggPos =
+                                      vCost > 0
+                                        ? est.suggestedPosPrice
+                                        : v.suggestedPrice && v.suggestedPrice > 0
+                                        ? v.suggestedPrice
+                                        : 0;
+                                    const vSuggShopee =
+                                      vCost > 0
+                                        ? est.suggestedShopeePrice
+                                        : (v.channelPrices && (v.channelPrices as any).SHOPEE) || 0;
+                                    if (vSuggPos > 0) {
+                                      suggPosList.push(vSuggPos);
+                                      if (vSuggPos !== v.sellingPrice) anyMismatch = true;
+                                    }
+                                    if (vSuggShopee > 0) {
+                                      suggShopeeList.push(vSuggShopee);
+                                    }
+                                    const bd = v.costBreakdown && typeof v.costBreakdown === "object" ? (v.costBreakdown as any) : null;
+                                    if (bd?.hasCostVarianceAlert) hasAlert = true;
+                                  }
+
+                                  const minSuggPos = suggPosList.length > 0 ? Math.min(...suggPosList) : 0;
+                                  const maxSuggPos = suggPosList.length > 0 ? Math.max(...suggPosList) : 0;
+                                  const minSuggShopee = suggShopeeList.length > 0 ? Math.min(...suggShopeeList) : 0;
+                                  const maxSuggShopee = suggShopeeList.length > 0 ? Math.max(...suggShopeeList) : 0;
+                                  const suggPosDisplay =
+                                    minSuggPos === maxSuggPos
+                                      ? `${minSuggPos.toLocaleString("vi-VN")} đ`
+                                      : `${minSuggPos.toLocaleString("vi-VN")} - ${maxSuggPos.toLocaleString("vi-VN")} đ`;
+                                  const suggShopeeDisplay =
+                                    minSuggShopee === maxSuggShopee
+                                      ? `${minSuggShopee.toLocaleString("vi-VN")} đ`
+                                      : `${minSuggShopee.toLocaleString("vi-VN")} - ${maxSuggShopee.toLocaleString("vi-VN")} đ`;
+
+                                  return (
+                                    <div className="flex flex-col items-end">
+                                      <div className="font-mono font-bold text-emerald-600 dark:text-emerald-400">
+                                        {g.minPrice === 0 && g.maxPrice === 0 ? (
+                                          g.maxCost > 0 ? (
+                                            <span className="inline-flex items-center gap-1 text-indigo-600 dark:text-indigo-300 font-sans text-xs px-2.5 py-0.5 rounded-full bg-indigo-50 dark:bg-indigo-950/50 border border-indigo-200 dark:border-indigo-800/60 font-semibold">
+                                              <Sparkles className="h-3 w-3 text-indigo-500 shrink-0" />
+                                              Đã có gợi ý giá từ giá nhập
+                                            </span>
+                                          ) : (
+                                            <span className="inline-flex items-center text-amber-600 dark:text-amber-400 font-sans text-xs px-2.5 py-0.5 rounded-full bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800/60 font-semibold">
+                                              Chờ đơn NSX định giá
+                                            </span>
+                                          )
+                                        ) : g.minPrice === g.maxPrice ? (
+                                          `${g.minPrice.toLocaleString("vi-VN")} đ`
+                                        ) : (
+                                          `${g.minPrice.toLocaleString("vi-VN")} - ${g.maxPrice.toLocaleString("vi-VN")} đ`
+                                        )}
+                                      </div>
+
+                                      {minSuggPos > 0 && anyMismatch && (
+                                        <div className="flex flex-col items-end gap-1 mt-1">
+                                          <div className="flex items-center justify-end gap-1 flex-wrap">
+                                            <span
+                                              className={cn(
+                                                "text-[11px] font-semibold px-1.5 py-0.5 rounded border",
+                                                hasAlert
+                                                  ? "text-rose-700 dark:text-rose-300 bg-rose-50 dark:bg-rose-950/60 border-rose-300 dark:border-rose-800"
+                                                  : "text-indigo-600 dark:text-indigo-300 bg-indigo-50 dark:bg-indigo-950/50 border-indigo-200/60 dark:border-indigo-800/60"
+                                              )}
+                                            >
+                                              {hasAlert ? "⚠️ Giá mới POS/Web: " : "💡 POS/Web: "}
+                                              <strong className="font-mono">{suggPosDisplay}</strong>
+                                            </span>
+                                            {canEdit && (
+                                              <button
+                                                type="button"
+                                                onClick={(e) => {
+                                                  e.stopPropagation();
+                                                  handleQuickApplySuggestedPrice(g, minSuggPos || v0?.suggestedPrice || 0);
+                                                }}
+                                                title="Áp dụng mức giá bán đề xuất riêng cho từng biến thể theo giá nhập của biến thể đó"
+                                                className={cn(
+                                                  "text-[11px] font-bold text-white px-1.5 py-0.5 rounded shadow-xs transition-colors flex items-center gap-0.5",
+                                                  hasAlert
+                                                    ? "bg-rose-600 hover:bg-rose-700"
+                                                    : "bg-indigo-600 hover:bg-indigo-700"
+                                                )}
+                                              >
+                                                <Check className="h-3 w-3" /> Dùng giá này
+                                              </button>
+                                            )}
+                                          </div>
+                                          {minSuggShopee > 0 && (
+                                            <span className="text-[10px] font-medium text-orange-600 dark:text-orange-400 bg-orange-50/80 dark:bg-orange-950/30 px-1.5 py-0.2 rounded border border-orange-200/60 dark:border-orange-800/50 font-mono">
+                                              🛒 Sàn TMĐT: {suggShopeeDisplay}
+                                            </span>
+                                          )}
+                                        </div>
+                                      )}
+
+                                      {minSuggPos > 0 && !anyMismatch && minSuggShopee > 0 && (
+                                        <span className="mt-1 text-[10px] font-medium text-orange-600 dark:text-orange-400 bg-orange-50/80 dark:bg-orange-950/30 px-1.5 py-0.2 rounded border border-orange-200/60 dark:border-orange-800/50 font-mono">
+                                          🛒 Sàn TMĐT: {suggShopeeDisplay}
+                                        </span>
+                                      )}
+                                    </div>
+                                  );
+                                })()}
                               </td>
 
                               <td className="px-6 py-4 text-center">
@@ -2873,10 +3488,10 @@ export function ProductsClient({
                                         size="sm"
                                         onClick={async (e) => {
                                           e.stopPropagation();
-                                          const groupTitle = g.colorName ? `${g.name} - Màu ${g.colorName}` : g.name;
+                                          const groupTitle = g.colorName ? `${g.name} - ${g.tier1ShortLabel} ${g.colorName}` : g.name;
                                           const ok = await confirm({
                                             title: `Xác nhận xóa cụm sản phẩm?`,
-                                            description: `Bạn có chắc muốn xóa vĩnh viễn cụm sản phẩm "${groupTitle}" (Mã gốc: ${g.baseSku}xx) cùng toàn bộ ${g.variants.length} biến thể size của màu này?`,
+                                            description: `Bạn có chắc muốn xóa vĩnh viễn cụm sản phẩm "${groupTitle}" (Mã gốc: ${g.baseSku}xx) cùng toàn bộ ${g.variants.length} biến thể của cụm này?`,
                                             confirmLabel: "Xóa toàn bộ",
                                             cancelLabel: "Hủy",
                                             tone: "destructive",
@@ -2925,8 +3540,8 @@ export function ProductsClient({
                                         <thead>
                                           <tr className="border-b dark:border-neutral-700 bg-neutral-100/90 dark:bg-[#202025] text-neutral-600 dark:text-neutral-200 font-bold uppercase">
                                             <th className="px-3 py-2">STT</th>
-                                            <th className="px-3 py-2">Màu sắc</th>
-                                            <th className="px-3 py-2">Size</th>
+                                            <th className="px-3 py-2">{g.tier1Label}</th>
+                                            <th className="px-3 py-2">{g.tier2Label}</th>
                                             <th className="px-3 py-2">Mã SKU chính xác</th>
                                             <th className="px-3 py-2 text-right">Giá nhập</th>
                                             <th className="px-3 py-2 text-right">Giá bán</th>
@@ -2955,38 +3570,103 @@ export function ProductsClient({
                                                 {v.sku}
                                               </td>
                                               <td className="px-3 py-2.5 text-right font-mono text-slate-600 dark:text-neutral-300">
-                                                {v.costPrice > 0 ? `${v.costPrice.toLocaleString("vi-VN")} đ` : "—"}
+                                                {(() => {
+                                                  const bd = v.costBreakdown && typeof v.costBreakdown === "object" ? (v.costBreakdown as any) : null;
+                                                  const hasAlert = !!bd?.hasCostVarianceAlert && bd?.previousEstimatedCost > 0;
+                                                  return (
+                                                    <div className="flex flex-col items-end">
+                                                      <span>{v.costPrice > 0 ? `${v.costPrice.toLocaleString("vi-VN")} đ` : "—"}</span>
+                                                      {hasAlert && (
+                                                        <span className="mt-0.5 inline-flex items-center gap-0.5 px-1 py-0.2 rounded bg-rose-50 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-800/60 text-[9px] font-sans font-bold text-rose-600 dark:text-rose-400">
+                                                          <AlertTriangle className="h-2.5 w-2.5 shrink-0" />
+                                                          {bd.costVarianceAmount > 0 ? "+" : ""}
+                                                          {bd.costVariancePercent}% (Dự kiến: {Number(bd.previousEstimatedCost).toLocaleString("vi-VN")}đ)
+                                                        </span>
+                                                      )}
+                                                    </div>
+                                                  );
+                                                })()}
                                               </td>
                                               <td className="px-3 py-2.5 text-right">
-                                                <div className="font-mono font-bold text-emerald-600 dark:text-emerald-400">
-                                                  {v.sellingPrice > 0 ? (
-                                                    `${v.sellingPrice.toLocaleString("vi-VN")} đ`
-                                                  ) : (
-                                                    <span className="text-amber-600 dark:text-amber-400 font-sans text-[11px] px-1.5 py-0.5 rounded bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800/60 font-semibold">
-                                                      Chờ đơn NSX
-                                                    </span>
-                                                  )}
-                                                </div>
-                                                {v.suggestedPrice && v.suggestedPrice > 0 && v.suggestedPrice !== v.sellingPrice && (
-                                                  <div className="flex items-center justify-end gap-1 mt-0.5">
-                                                    <span className="text-[10px] font-semibold text-indigo-600 dark:text-indigo-400 bg-indigo-50 dark:bg-indigo-950/50 px-1 py-0.2 rounded border border-indigo-200/60 dark:border-indigo-800/60">
-                                                      💡 Gợi ý: {v.suggestedPrice.toLocaleString("vi-VN")} đ
-                                                    </span>
-                                                    {canEdit && (
-                                                      <button
-                                                        type="button"
-                                                        onClick={(e) => {
-                                                          e.stopPropagation();
-                                                          handleQuickApplyVariantSuggestedPrice(v, v.suggestedPrice!);
-                                                        }}
-                                                        title="Đồng ý bán theo giá gợi ý này"
-                                                        className="text-[10px] font-bold text-white bg-indigo-600 hover:bg-indigo-700 px-1 py-0.2 rounded shadow-xs transition-colors flex items-center gap-0.5"
-                                                      >
-                                                        <Check className="h-2.5 w-2.5" /> Dùng giá này
-                                                      </button>
-                                                    )}
-                                                  </div>
-                                                )}
+                                                {(() => {
+                                                  const vCost = v.costPrice || 0;
+                                                  const est = computeEstimatedChannelPricing(vCost, v.targetMargin || 0.3);
+                                                  const effectiveSuggPos =
+                                                    vCost > 0
+                                                      ? est.suggestedPosPrice
+                                                      : v.suggestedPrice && v.suggestedPrice > 0
+                                                      ? v.suggestedPrice
+                                                      : 0;
+                                                  const effectiveSuggShopee =
+                                                    vCost > 0
+                                                      ? est.suggestedShopeePrice
+                                                      : (v.channelPrices && (v.channelPrices as any).SHOPEE) || 0;
+                                                  const bd = v.costBreakdown && typeof v.costBreakdown === "object" ? (v.costBreakdown as any) : null;
+                                                  const hasAlert = !!bd?.hasCostVarianceAlert;
+
+                                                  return (
+                                                    <div className="flex flex-col items-end">
+                                                      <div className="font-mono font-bold text-emerald-600 dark:text-emerald-400">
+                                                        {v.sellingPrice > 0 ? (
+                                                          `${v.sellingPrice.toLocaleString("vi-VN")} đ`
+                                                        ) : v.costPrice > 0 ? (
+                                                          <span className="text-indigo-600 dark:text-indigo-300 font-sans text-[11px] px-1.5 py-0.5 rounded bg-indigo-50 dark:bg-indigo-950/40 border border-indigo-200 dark:border-indigo-800/60 font-semibold">
+                                                            Đã có gợi ý giá
+                                                          </span>
+                                                        ) : (
+                                                          <span className="text-amber-600 dark:text-amber-400 font-sans text-[11px] px-1.5 py-0.5 rounded bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800/60 font-semibold">
+                                                            Chờ đơn NSX
+                                                          </span>
+                                                        )}
+                                                      </div>
+                                                      {effectiveSuggPos > 0 && effectiveSuggPos !== v.sellingPrice && (
+                                                        <div className="flex flex-col items-end gap-0.5 mt-0.5">
+                                                          <div className="flex items-center justify-end gap-1">
+                                                            <span
+                                                              className={cn(
+                                                                "text-[10px] font-semibold px-1 py-0.2 rounded border",
+                                                                hasAlert
+                                                                  ? "text-rose-700 dark:text-rose-300 bg-rose-50 dark:bg-rose-950/60 border-rose-300 dark:border-rose-800"
+                                                                  : "text-indigo-600 dark:text-indigo-400 bg-indigo-50 dark:bg-indigo-950/50 border-indigo-200/60 dark:border-indigo-800/60"
+                                                              )}
+                                                            >
+                                                              {hasAlert ? "⚠️ POS/Web: " : "💡 POS/Web: "}
+                                                              {effectiveSuggPos.toLocaleString("vi-VN")} đ
+                                                            </span>
+                                                            {canEdit && (
+                                                              <button
+                                                                type="button"
+                                                                onClick={(e) => {
+                                                                  e.stopPropagation();
+                                                                  handleQuickApplyVariantSuggestedPrice(v, effectiveSuggPos);
+                                                                }}
+                                                                title="Đồng ý bán theo giá gợi ý này"
+                                                                className={cn(
+                                                                  "text-[10px] font-bold text-white px-1 py-0.2 rounded shadow-xs transition-colors flex items-center gap-0.5",
+                                                                  hasAlert
+                                                                    ? "bg-rose-600 hover:bg-rose-700"
+                                                                    : "bg-indigo-600 hover:bg-indigo-700"
+                                                                )}
+                                                              >
+                                                                <Check className="h-2.5 w-2.5" /> Dùng giá này
+                                                              </button>
+                                                            )}
+                                                          </div>
+                                                          {effectiveSuggShopee > 0 && (
+                                                            <span className="text-[9px] font-mono text-orange-600 dark:text-orange-400">
+                                                              🛒 Sàn TMĐT: {effectiveSuggShopee.toLocaleString("vi-VN")} đ
+                                                            </span>
+                                                          )}
+                                                        </div>
+                                                      )}
+                                                      {effectiveSuggPos > 0 && effectiveSuggPos === v.sellingPrice && effectiveSuggShopee > 0 && (
+                                                        <span className="mt-0.5 text-[9px] font-mono text-orange-600 dark:text-orange-400">
+                                                          🛒 Sàn TMĐT: {effectiveSuggShopee.toLocaleString("vi-VN")} đ
+                                                        </span>
+                                                      )}
+                                                    </div>
+                                                  );
+                                                })()}
                                               </td>
                                               <td className="px-3 py-2.5 text-center">
                                                 {canEdit && (
@@ -3006,7 +3686,7 @@ export function ProductsClient({
                                                       onClick={async () => {
                                                         const ok = window.confirm(
                                                           "Xóa biến thể SKU \"" + v.sku + "\"?\n\n" +
-                                                          "Bạn có chắc muốn xóa biến thể SKU \"" + v.sku + "\" (" + (v.colorName || "Không màu") + " - Size " + (v.sizeName || "—") + ")?"
+                                                          "Bạn có chắc muốn xóa biến thể SKU \"" + v.sku + "\" (" + (v.colorName ? `${g.tier1ShortLabel}: ${v.colorName}` : "Đơn") + (v.sizeName ? ` - ${g.tier2Label}: ${v.sizeName}` : "") + ")?"
                                                         );
                                                         if (ok) {
                                                           try {
@@ -3133,17 +3813,51 @@ export function ProductsClient({
                                 <div className="flex items-center gap-3">
                                   {/* Product Thumbnail */}
                                   {(() => {
-                                    const displayImg = groupImages[g.key] || g.imageUrl || g.variants.find((v) => v.imageUrl)?.imageUrl;
-                                    return displayImg ? (
-                                      <img
-                                        src={displayImg}
-                                        alt={g.name}
-                                        className="w-[50px] h-[50px] rounded-xl object-cover border border-slate-200 dark:border-neutral-700 shadow-sm bg-white dark:bg-[#202024] shrink-0"
-                                      />
-                                    ) : (
-                                      <div className="w-[50px] h-[50px] rounded-xl border border-dashed border-slate-300 dark:border-neutral-700 bg-slate-50 dark:bg-[#202024] flex flex-col items-center justify-center text-slate-400 dark:text-neutral-500 gap-0.5 shrink-0">
-                                        <ImageIcon className="h-4 w-4 text-slate-400 dark:text-neutral-500" />
-                                        <span className="text-[8px] font-bold uppercase">Ảnh</span>
+                                    const rawDisplayImg = groupImages[g.key] || g.imageUrl || g.variants.find((v) => v.imageUrl)?.imageUrl;
+                                    const displayImg = rawDisplayImg && !brokenImages[rawDisplayImg] ? rawDisplayImg : null;
+                                    const isUploading = uploadingGroupKey === g.key;
+                                    return (
+                                      <div className="relative group/img shrink-0">
+                                        {displayImg ? (
+                                          <img
+                                            src={displayImg}
+                                            alt={g.name}
+                                            onError={() => setBrokenImages((prev) => ({ ...prev, [displayImg]: true }))}
+                                            className="w-[50px] h-[50px] rounded-xl object-cover border border-slate-200 dark:border-neutral-700 shadow-sm bg-white dark:bg-[#202024]"
+                                          />
+                                        ) : (
+                                          <div className="w-[50px] h-[50px] rounded-xl border border-dashed border-slate-300 dark:border-neutral-700 bg-slate-50 dark:bg-[#202024] flex flex-col items-center justify-center text-slate-400 dark:text-neutral-500 gap-0.5">
+                                            <ImageIcon className="h-4 w-4 text-slate-400 dark:text-neutral-500" />
+                                            <span className="text-[8px] font-bold uppercase">Ảnh</span>
+                                          </div>
+                                        )}
+                                        {canEdit && (
+                                          <label
+                                            onClick={(e) => e.stopPropagation()}
+                                            className={`absolute inset-0 bg-black/60 rounded-xl ${
+                                              isUploading ? "opacity-100" : "opacity-0 group-hover/img:opacity-100"
+                                            } transition-opacity flex flex-col items-center justify-center cursor-pointer text-white`}
+                                            title="Click để tải/thay ảnh minh họa cho dòng SKU này"
+                                          >
+                                            <Camera className={`h-3.5 w-3.5 ${isUploading ? "animate-pulse" : ""}`} />
+                                            <span className="text-[8px] font-medium mt-0.5">
+                                              {isUploading ? "Lưu..." : "Đổi ảnh"}
+                                            </span>
+                                            <input
+                                              type="file"
+                                              accept="image/*"
+                                              disabled={isUploading}
+                                              className="hidden"
+                                              onChange={(e) => {
+                                                const file = e.target.files?.[0];
+                                                if (file) {
+                                                  handleUploadGroupImage(g, file);
+                                                }
+                                                e.target.value = "";
+                                              }}
+                                            />
+                                          </label>
+                                        )}
                                       </div>
                                     );
                                   })()}
@@ -3158,7 +3872,7 @@ export function ProductsClient({
                                       <span className="truncate">{g.name}</span>
                                       {g.colorName && (
                                         <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-slate-100 dark:bg-[#28282C] border border-slate-200 dark:border-neutral-700 text-slate-800 dark:text-neutral-100 text-xs font-semibold">
-                                          Màu: {g.colorName} {g.colorCode ? `(${g.colorCode})` : ""}
+                                          {g.tier1ShortLabel}: {g.colorName} {g.colorCode ? `(${g.colorCode})` : ""}
                                         </span>
                                       )}
                                       {g.collectionName && (
@@ -3171,7 +3885,7 @@ export function ProductsClient({
                                     </div>
                                     <div className="text-xs text-slate-500 dark:text-neutral-400 font-normal flex items-center gap-1.5 mt-0.5 pl-6">
                                       <span>{g.category.name} • {g.subcategory.name}</span>
-                                      {g.sizes.length > 0 && <span>• {g.sizes.length} size ({g.sizes.join(", ")})</span>}
+                                      {g.sizes.length > 0 && <span>• {g.sizes.length} {g.tier2Label.toLowerCase()} ({g.sizes.join(", ")})</span>}
                                     </div>
                                   </div>
                                 </div>
@@ -3229,7 +3943,7 @@ export function ProductsClient({
                                 <td colSpan={7} className="p-3 pl-10">
                                   <div className="bg-white dark:bg-[#1C1C20] rounded-xl border border-slate-200 dark:border-neutral-700 shadow-sm p-3 space-y-2">
                                     <div className="text-xs font-bold text-slate-700 dark:text-neutral-200 uppercase tracking-wider flex items-center justify-between">
-                                      <span>Biến thể chi tiết ({vCount} size của {g.name}{g.colorName ? ` - Màu ${g.colorName}` : ""})</span>
+                                      <span>Biến thể chi tiết ({vCount} biến thể của {g.name}{g.colorName ? ` - ${g.tier1ShortLabel} ${g.colorName}` : ""})</span>
                                     </div>
                                     <div className="overflow-x-auto hover-scrollbars">
                                       <table className="w-full text-xs text-left">
@@ -3237,8 +3951,8 @@ export function ProductsClient({
                                           <tr className="border-b dark:border-neutral-700 bg-neutral-100/90 dark:bg-[#202025] text-neutral-600 dark:text-neutral-200 font-bold uppercase">
                                             <th className="px-3 py-2">STT</th>
                                             <th className="px-3 py-2">Mã SKU / Barcode</th>
-                                            <th className="px-3 py-2">Màu sắc</th>
-                                            <th className="px-3 py-2">Size</th>
+                                            <th className="px-3 py-2">{g.tier1Label}</th>
+                                            <th className="px-3 py-2">{g.tier2Label}</th>
                                             <th className="px-3 py-2">Nhà sản xuất (NSX)</th>
                                             <th className="px-3 py-2 text-right">Giá bán</th>
                                             <th className="px-3 py-2 text-center">Tồn kho</th>
@@ -3364,6 +4078,17 @@ export function ProductsClient({
       )}
 
       {/* ========================================================================= */}
+      {/* SUB-TAB 4: KHUYẾN MÃI (CHƯƠNG TRÌNH GIẢM GIÁ, COMBO & MUA KÈM DEAL SỐC) */}
+      {/* ========================================================================= */}
+      {activeSubTab === "promotions" && (
+        <PromotionsManager
+          companyId={companyId}
+          canEdit={canEdit}
+          products={products}
+        />
+      )}
+
+      {/* ========================================================================= */}
       {/* MODAL 1: TEM BARCODE LÔ HÀNG (SẢN XUẤT) CHUẨN MẶC ĐỊNH 3.5cm x 2.5cm        */}
       {/* ========================================================================= */}
       <BatchLabelPrintModal
@@ -3438,7 +4163,7 @@ export function ProductsClient({
                           <thead>
                             <tr className="bg-slate-50/80 dark:bg-[#26262B] border-b dark:border-neutral-700 text-slate-500 dark:text-neutral-200 font-bold uppercase text-[11px]">
                               <th className="px-3 py-2.5">Sản phẩm / SKU</th>
-                              <th className="px-3 py-2.5">Màu / Size</th>
+                              <th className="px-3 py-2.5">Phân loại</th>
                               <th className="px-3 py-2.5 text-center">SL Đặt</th>
                               <th className="px-3 py-2.5 text-center w-32 text-emerald-700 dark:text-emerald-400">✅ SL Đạt QC</th>
                               <th className="px-3 py-2.5 text-center w-32 text-rose-700 dark:text-rose-400">❌ SL Lỗi (Trả NSX)</th>
@@ -3465,20 +4190,19 @@ export function ProductsClient({
                                 </td>
                                 <td className="px-3 py-2.5">
                                   <Input
-                                    type="number"
-                                    min={0}
-                                    max={st.orderQuantity}
-                                    value={st.passedQty}
-                                    onChange={(e) => updateQcItemQty(st.itemId, "passed", e.target.value)}
+                                    type="text"
+                                    inputMode="numeric"
+                                    value={formatThousandDots(st.passedQty)}
+                                    onChange={(e) => updateQcItemQty(st.itemId, "passed", parseThousandDots(e.target.value))}
                                     className="font-mono font-bold text-center border-emerald-300 dark:border-emerald-700 dark:bg-[#18181B] focus:border-emerald-500 text-emerald-700 dark:text-emerald-400 text-xs h-8 px-1.5"
                                   />
                                 </td>
                                 <td className="px-3 py-2.5">
                                   <Input
-                                    type="number"
-                                    min={0}
-                                    value={st.failedQty}
-                                    onChange={(e) => updateQcItemQty(st.itemId, "failed", e.target.value)}
+                                    type="text"
+                                    inputMode="numeric"
+                                    value={formatThousandDots(st.failedQty)}
+                                    onChange={(e) => updateQcItemQty(st.itemId, "failed", parseThousandDots(e.target.value))}
                                     className="font-mono font-bold text-center border-rose-300 dark:border-rose-700 dark:bg-[#18181B] focus:border-rose-500 text-rose-700 dark:text-rose-400 text-xs h-8 px-1.5"
                                   />
                                 </td>
@@ -3972,20 +4696,24 @@ export function ProductsClient({
                                     }
                                   }}
                                 />
-                                {(item.colorName || item.sizeName) && (
-                                  <div className="flex items-center gap-1.5 mt-1">
-                                    {item.colorName && (
-                                      <span className="text-[10px] px-1.5 py-0.5 rounded bg-neutral-100 dark:bg-neutral-800 text-neutral-700 dark:text-neutral-300 font-medium">
-                                        Màu: {item.colorName}
-                                      </span>
-                                    )}
-                                    {item.sizeName && (
-                                      <span className="text-[10px] px-1.5 py-0.5 rounded bg-neutral-100 dark:bg-neutral-800 text-neutral-700 dark:text-neutral-300 font-semibold font-mono">
-                                        Size: {item.sizeName}
-                                      </span>
-                                    )}
-                                  </div>
-                                )}
+                                {(item.colorName || item.sizeName) && (() => {
+                                  const matchedProd = products.find((p) => p.id === item.productId || (item.sku && p.sku === item.sku));
+                                  const { tier1ShortLabel, tier2Label } = getProductTierLabels(matchedProd);
+                                  return (
+                                    <div className="flex items-center gap-1.5 mt-1">
+                                      {item.colorName && (
+                                        <span className="text-[10px] px-1.5 py-0.5 rounded bg-neutral-100 dark:bg-neutral-800 text-neutral-700 dark:text-neutral-300 font-medium">
+                                          {tier1ShortLabel}: {item.colorName}
+                                        </span>
+                                      )}
+                                      {item.sizeName && (
+                                        <span className="text-[10px] px-1.5 py-0.5 rounded bg-neutral-100 dark:bg-neutral-800 text-neutral-700 dark:text-neutral-300 font-semibold font-mono">
+                                          {tier2Label}: {item.sizeName}
+                                        </span>
+                                      )}
+                                    </div>
+                                  );
+                                })()}
                               </td>
                               <td className="px-2.5 py-2 align-middle w-28">
                                 <Input
@@ -3997,21 +4725,21 @@ export function ProductsClient({
                               </td>
                               <td className="px-2.5 py-2 text-center align-middle w-24">
                                 <Input
-                                  type="number"
-                                  min={1}
-                                  value={item.orderQuantity}
-                                  onChange={(e) => updatePoItemRow(item.id, "orderQuantity", Number(e.target.value) || 0)}
+                                  type="text"
+                                  inputMode="numeric"
+                                  value={item.orderQuantity ? formatThousandDots(item.orderQuantity) : ""}
+                                  onChange={(e) => updatePoItemRow(item.id, "orderQuantity", parseThousandNumber(e.target.value))}
+                                  placeholder="0"
                                   className="text-xs font-mono font-bold text-center h-8 bg-white dark:bg-[#18181B] border-neutral-200 dark:border-neutral-700/80 dark:text-white"
                                   required
                                 />
                               </td>
                               <td className="px-2.5 py-2 text-right align-middle w-36">
                                 <Input
-                                  type="number"
-                                  min={0}
-                                  step={10000}
-                                  value={item.lineTotalCost !== undefined ? (item.lineTotalCost || "") : ""}
-                                  onChange={(e) => updatePoItemRow(item.id, "lineTotalCost", parseFloat(e.target.value) || 0)}
+                                  type="text"
+                                  inputMode="numeric"
+                                  value={item.lineTotalCost ? formatThousandDots(item.lineTotalCost) : ""}
+                                  onChange={(e) => updatePoItemRow(item.id, "lineTotalCost", parseThousandNumber(e.target.value))}
                                   placeholder="0 ₫"
                                   className="text-xs font-mono text-right h-8 bg-white dark:bg-[#18181B] border-neutral-200 dark:border-neutral-700/80 dark:text-white font-bold"
                                 />
@@ -4056,12 +4784,11 @@ export function ProductsClient({
                       <div className="flex items-center gap-2 shrink-0">
                         <div className="relative w-40">
                           <Input
-                            type="number"
-                            min={0}
-                            step={100000}
-                            value={poClusterBatchInputs[cluster.key] || ""}
-                            onChange={(e) => applyClusterBatchTotalCost(cluster.key, e.target.value)}
-                            placeholder="VD: 30000000"
+                            type="text"
+                            inputMode="numeric"
+                            value={formatThousandDots(poClusterBatchInputs[cluster.key] || "")}
+                            onChange={(e) => applyClusterBatchTotalCost(cluster.key, parseThousandDots(e.target.value))}
+                            placeholder="VD: 30.000.000"
                             className="text-xs font-mono font-bold text-right h-8 pr-6 bg-white dark:bg-[#18181B] border-neutral-200 dark:border-neutral-700 text-neutral-900 dark:text-neutral-100"
                           />
                           <span className="absolute right-2 top-1.5 text-xs font-bold text-neutral-400">₫</span>
@@ -4126,11 +4853,10 @@ export function ProductsClient({
                                 />
                                 <div className="relative w-44 sm:w-52 shrink-0">
                                   <Input
-                                    type="number"
-                                    min={0}
-                                    step={5000}
-                                    value={c.amount || ""}
-                                    onChange={(e) => updateCustomCost(cluster.key, c.id, "amount", parseFloat(e.target.value) || 0)}
+                                    type="text"
+                                    inputMode="numeric"
+                                    value={c.amount ? formatThousandDots(c.amount) : ""}
+                                    onChange={(e) => updateCustomCost(cluster.key, c.id, "amount", parseThousandNumber(e.target.value))}
                                     placeholder="0"
                                     className="text-xs font-mono font-bold text-right h-8 pr-6 bg-white dark:bg-[#18181B] border-neutral-200 dark:border-neutral-700/80 text-neutral-900 dark:text-neutral-100 rounded-lg"
                                   />
@@ -4186,11 +4912,14 @@ export function ProductsClient({
                         </div>
                         <div className="relative w-28">
                           <Input
-                            type="number"
-                            min={5}
-                            max={90}
+                            type="text"
+                            inputMode="numeric"
                             value={poClusterMargins[cluster.key] ?? poTargetMargin}
-                            onChange={(e) => setPoClusterMargins((prev) => ({ ...prev, [cluster.key]: e.target.value }))}
+                            onChange={(e) => {
+                              const raw = e.target.value.replace(/[^\d.]/g, "");
+                              setPoClusterMargins((prev) => ({ ...prev, [cluster.key]: raw }));
+                            }}
+                            placeholder="30"
                             className="text-xs font-mono h-8 bg-white dark:bg-[#18181B] border-neutral-200 dark:border-neutral-700/80 pr-6 font-bold text-neutral-900 dark:text-neutral-100 rounded-lg"
                           />
                           <span className="absolute right-2 top-2 text-xs font-bold text-neutral-400">%</span>
@@ -4348,7 +5077,7 @@ export function ProductsClient({
                       <th className="px-3 py-2.5">STT</th>
                       <th className="px-3 py-2.5">Tên sản phẩm</th>
                       <th className="px-3 py-2.5">Mã SKU</th>
-                      <th className="px-3 py-2.5">Màu / Size</th>
+                      <th className="px-3 py-2.5">Phân loại</th>
                       <th className="px-3 py-2.5 text-center">Số lượng đặt</th>
                       <th className="px-3 py-2.5 text-center">QC Đạt</th>
                       <th className="px-3 py-2.5 text-center">QC Lỗi</th>
@@ -5369,38 +6098,145 @@ export function ProductsClient({
                   </div>
 
                   {addPricingMode === "MANUAL" ? (
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-1">
-                      <div>
-                        <label className="block text-xs font-bold text-slate-700 dark:text-[#E0E0E0] uppercase tracking-wider mb-1">
-                          Giá vốn cơ sở (VNĐ)
-                        </label>
-                        <Input
-                          type="number"
-                          value={costPrice}
-                          onChange={(e) => setCostPrice(e.target.value)}
-                          placeholder="0"
-                          className="h-10 text-sm font-medium dark:bg-[#2D2D30] dark:border-[#3C3C3C] dark:text-white dark:placeholder:text-[#9D9D9D] font-mono"
-                        />
-                        <p className="text-[11px] text-slate-500 dark:text-[#9D9D9D] mt-1">
-                          Có thể để 0 nếu chưa xác định giá vốn ban đầu.
-                        </p>
+                    <div className="space-y-3 pt-1">
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                        <div>
+                          <label className="block text-xs font-bold text-slate-700 dark:text-[#E0E0E0] uppercase tracking-wider mb-1">
+                            Giá nhập cơ sở (VNĐ)
+                          </label>
+                          <Input
+                            type="text"
+                            inputMode="numeric"
+                            value={formatThousandDots(costPrice)}
+                            onChange={(e) => setCostPrice(parseThousandDots(e.target.value))}
+                            placeholder="0"
+                            className="h-10 text-sm font-medium dark:bg-[#2D2D30] dark:border-[#3C3C3C] dark:text-white dark:placeholder:text-[#9D9D9D] font-mono"
+                          />
+                          <p className="text-[11px] text-slate-500 dark:text-[#9D9D9D] mt-1">
+                            Nhập giá vốn dự kiến để hệ thống tự tính giá bán các kênh ngay cả khi chưa nhập kho.
+                          </p>
+                        </div>
+
+                        <div>
+                          <label className="block text-xs font-bold text-slate-700 dark:text-[#E0E0E0] uppercase tracking-wider mb-1">
+                            Giá bán chính thức (VNĐ)
+                          </label>
+                          <Input
+                            type="text"
+                            inputMode="numeric"
+                            value={formatThousandDots(sellingPrice)}
+                            onChange={(e) => setSellingPrice(parseThousandDots(e.target.value))}
+                            placeholder="Để trống nếu dùng giá gợi ý bên dưới"
+                            className="h-10 text-sm font-medium dark:bg-[#2D2D30] dark:border-[#3C3C3C] dark:text-white dark:placeholder:text-[#9D9D9D] font-mono"
+                          />
+                          <p className="text-[11px] text-slate-500 dark:text-[#9D9D9D] mt-1">
+                            Có thể bấm chọn nhanh mức giá gợi ý theo kênh ở bên dưới.
+                          </p>
+                        </div>
                       </div>
 
-                      <div>
-                        <label className="block text-xs font-bold text-slate-700 dark:text-[#E0E0E0] uppercase tracking-wider mb-1">
-                          Giá bán dự kiến (VNĐ)
-                        </label>
-                        <Input
-                          type="number"
-                          value={sellingPrice}
-                          onChange={(e) => setSellingPrice(e.target.value)}
-                          placeholder="Ví dụ: 350000"
-                          className="h-10 text-sm font-medium dark:bg-[#2D2D30] dark:border-[#3C3C3C] dark:text-white dark:placeholder:text-[#9D9D9D] font-mono"
-                        />
-                        <p className="text-[11px] text-slate-500 dark:text-[#9D9D9D] mt-1">
-                          Có thể để trống để cập nhật sau.
-                        </p>
-                      </div>
+                      {addEstimatedPricing.baseCost > 0 && (
+                        <div className="p-3 rounded-xl bg-white dark:bg-[#18181B] border border-indigo-200/80 dark:border-indigo-800/50 space-y-2.5 shadow-xs">
+                          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 dark:border-neutral-800 pb-2">
+                            <span className="text-xs font-bold text-indigo-700 dark:text-indigo-300 flex items-center gap-1.5">
+                              <Calculator className="h-3.5 w-3.5 text-indigo-500" />
+                              Bảng tính giá bán tự động các kênh (từ giá nhập dự kiến {addEstimatedPricing.baseCost.toLocaleString("vi-VN")} ₫)
+                            </span>
+                            <div className="flex items-center gap-1.5 text-xs">
+                              <span className="text-slate-500 dark:text-neutral-400 font-medium">Lợi nhuận kỳ vọng:</span>
+                              <div className="relative w-20">
+                                <Input
+                                  type="text"
+                                  inputMode="numeric"
+                                  value={addTargetMarginStr}
+                                  onChange={(e) => {
+                                    const raw = e.target.value.replace(/[^\d.]/g, "");
+                                    setAddTargetMarginStr(raw);
+                                    const num = parseFloat(raw);
+                                    if (!isNaN(num) && num > 0) {
+                                      setAddTargetMargin(Math.min(85, Math.max(1, num)) / 100);
+                                    }
+                                  }}
+                                  onBlur={() => {
+                                    const num = parseFloat(addTargetMarginStr);
+                                    const clamped = isNaN(num) || num <= 0 ? 30 : Math.min(85, Math.max(5, Math.round(num)));
+                                    setAddTargetMarginStr(String(clamped));
+                                    setAddTargetMargin(clamped / 100);
+                                  }}
+                                  placeholder="30"
+                                  className="h-7 text-xs font-mono font-bold pr-5 text-right dark:bg-[#2D2D30] dark:border-[#3C3C3C] dark:text-white"
+                                />
+                                <span className="absolute right-1.5 top-1.5 text-[11px] font-bold text-slate-400">%</span>
+                              </div>
+                            </div>
+                          </div>
+
+                          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 text-xs">
+                            <div className="p-2.5 rounded-lg bg-emerald-50/70 dark:bg-emerald-950/30 border border-emerald-200/70 dark:border-emerald-800/50 flex flex-col justify-between gap-1.5">
+                              <div>
+                                <span className="text-[11px] font-semibold text-emerald-800 dark:text-emerald-300 block">
+                                  🏪 Cửa hàng (POS) & Web (+{channelFeeSummary.posTaxPercent}% thuế)
+                                </span>
+                                <span className="text-sm font-black font-mono text-emerald-700 dark:text-emerald-400">
+                                  {addEstimatedPricing.suggestedPosPrice.toLocaleString("vi-VN")} ₫
+                                </span>
+                                <span className="text-[10px] text-slate-500 dark:text-neutral-400 block">
+                                  Đã gồm thuế {channelFeeSummary.posTaxPercent}%{unitFixedCost > 0 ? ` & +${unitFixedCost.toLocaleString("vi-VN")}đ phí cố định/cái` : ""}
+                                </span>
+                              </div>
+                              <button
+                                type="button"
+                                onClick={() => setSellingPrice(String(addEstimatedPricing.suggestedPosPrice))}
+                                className="w-full py-1 px-2 rounded bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-[11px] transition-colors flex items-center justify-center gap-1"
+                              >
+                                <Check className="h-3 w-3" /> Dùng làm giá bán chính
+                              </button>
+                            </div>
+
+                            <div className="p-2.5 rounded-lg bg-orange-50/70 dark:bg-orange-950/30 border border-orange-200/70 dark:border-orange-800/50 flex flex-col justify-between gap-1.5">
+                              <div>
+                                <span className="text-[11px] font-semibold text-orange-800 dark:text-orange-300 block">
+                                  🛒 Sàn Shopee (+{channelFeeSummary.shopeePercent}% phí)
+                                </span>
+                                <span className="text-sm font-black font-mono text-orange-700 dark:text-orange-400">
+                                  {addEstimatedPricing.suggestedShopeePrice.toLocaleString("vi-VN")} ₫
+                                </span>
+                                <span className="text-[10px] text-slate-500 dark:text-neutral-400 block">
+                                  Đã bù phí sàn, thuế & PiShip
+                                </span>
+                              </div>
+                              <button
+                                type="button"
+                                onClick={() => setSellingPrice(String(addEstimatedPricing.suggestedShopeePrice))}
+                                className="w-full py-1 px-2 rounded bg-orange-600 hover:bg-orange-700 text-white font-bold text-[11px] transition-colors flex items-center justify-center gap-1"
+                              >
+                                <Check className="h-3 w-3" /> Dùng giá Shopee
+                              </button>
+                            </div>
+
+                            <div className="p-2.5 rounded-lg bg-slate-100/80 dark:bg-[#252529] border border-slate-200 dark:border-neutral-700 flex flex-col justify-between gap-1.5">
+                              <div>
+                                <span className="text-[11px] font-semibold text-slate-700 dark:text-neutral-300 block">
+                                  🎵 TikTok Shop (+{channelFeeSummary.tiktokPercent}% phí)
+                                </span>
+                                <span className="text-sm font-black font-mono text-slate-900 dark:text-white">
+                                  {addEstimatedPricing.suggestedTiktokPrice.toLocaleString("vi-VN")} ₫
+                                </span>
+                                <span className="text-[10px] text-slate-500 dark:text-neutral-400 block">
+                                  Đã bù phí sàn & thuế TMĐT
+                                </span>
+                              </div>
+                              <button
+                                type="button"
+                                onClick={() => setSellingPrice(String(addEstimatedPricing.suggestedTiktokPrice))}
+                                className="w-full py-1 px-2 rounded bg-slate-800 hover:bg-slate-900 dark:bg-neutral-700 dark:hover:bg-neutral-600 text-white font-bold text-[11px] transition-colors flex items-center justify-center gap-1"
+                              >
+                                <Check className="h-3 w-3" /> Dùng giá TikTok
+                              </button>
+                            </div>
+                          </div>
+                        </div>
+                      )}
                     </div>
                   ) : (
                     <div className="p-3 rounded-lg bg-amber-500/10 border border-amber-500/20 text-xs text-amber-900 dark:text-amber-200 flex items-start gap-2.5">
@@ -5566,41 +6402,154 @@ export function ProductsClient({
                   {/* Variant Preview Table */}
                   {previewData.previewVariants && previewData.previewVariants.length > 0 && (
                     <div className="mt-4 pt-3 border-t border-slate-200 dark:border-[#333333] space-y-2">
-                      <div className="flex items-center justify-between text-xs">
+                      <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
                         <span className="font-bold text-slate-800 dark:text-[#E0E0E0] uppercase tracking-wider flex items-center gap-1.5">
                           <Eye className="h-3.5 w-3.5 text-blue-500" /> Bảng xem trước biến thể SKU ({previewData.previewVariants.length} mã)
                         </span>
-                        <span className="text-[11px] text-slate-500 dark:text-[#9D9D9D]">
-                          Độ dài SKU: <strong className="text-slate-900 dark:text-white">{previewData.skuLength} ký tự</strong>
-                        </span>
+                        <div className="flex items-center gap-3 text-[11px] text-slate-500 dark:text-[#9D9D9D]">
+                          {addPricingMode === "MANUAL" && previewData.previewVariants.length > 1 && (
+                            <span className="text-indigo-600 dark:text-indigo-300 font-medium">
+                              💡 Nhập giá riêng cho từng phân loại (hoặc để trống để lấy theo giá chung)
+                            </span>
+                          )}
+                          <span>
+                            Độ dài SKU: <strong className="text-slate-900 dark:text-white">{previewData.skuLength} ký tự</strong>
+                          </span>
+                        </div>
                       </div>
-                      <div className="max-h-48 overflow-y-auto hover-scrollbars rounded-xl border border-slate-200 dark:border-[#333333] bg-white dark:bg-[#1E1E1E]">
+                      <div className="max-h-64 overflow-y-auto hover-scrollbars rounded-xl border border-slate-200 dark:border-[#333333] bg-white dark:bg-[#1E1E1E]">
                         <table className="w-full text-xs text-left">
                           <thead className="bg-slate-50 dark:bg-[#252526] text-slate-600 dark:text-[#AAAAAA] sticky top-0 border-b border-slate-200 dark:border-[#333333] z-10">
                             <tr>
                               <th className="px-3 py-2 font-semibold">Tổ hợp phân loại</th>
                               <th className="px-3 py-2 font-semibold">Mã SKU</th>
-                              <th className="px-3 py-2 font-semibold text-right">Độ dài</th>
+                              {addPricingMode === "MANUAL" && previewData.previewVariants.length > 1 ? (
+                                <>
+                                  <th className="px-3 py-2 font-semibold w-40">Giá nhập riêng (VNĐ)</th>
+                                  <th className="px-3 py-2 font-semibold w-48">Giá bán riêng / Gợi ý</th>
+                                </>
+                              ) : (
+                                <th className="px-3 py-2 font-semibold text-right">Độ dài</th>
+                              )}
                               <th className="px-3 py-2 font-semibold text-right">Mã vạch Barcode</th>
                             </tr>
                           </thead>
                           <tbody className="divide-y divide-slate-100 dark:divide-[#2C2C2E]">
-                            {previewData.previewVariants.map((v, i) => (
-                              <tr key={i} className="hover:bg-slate-50 dark:hover:bg-[#252526]">
-                                <td className="px-3 py-2 font-medium text-slate-800 dark:text-white">
-                                  {v.combinationName || "Sản phẩm đơn"}
-                                </td>
-                                <td className="px-3 py-2 font-mono font-bold text-amber-600 dark:text-amber-400">
-                                  {v.sku}
-                                </td>
-                                <td className="px-3 py-2 text-right font-mono text-[11px] text-slate-500 dark:text-[#888888]">
-                                  {v.sku.length} ký tự
-                                </td>
-                                <td className="px-3 py-2 text-right font-mono text-slate-600 dark:text-[#CCCCCC]">
-                                  {v.barcode}
-                                </td>
-                              </tr>
-                            ))}
+                            {previewData.previewVariants.map((v, i) => {
+                              const vpEntry = addVariantPrices[v.combinationName] || { costPrice: "", sellingPrice: "" };
+                              const effectiveCostNum =
+                                vpEntry.costPrice !== "" ? parseFloat(vpEntry.costPrice) || 0 : parseFloat(costPrice) || 0;
+                              const vEst = computeEstimatedChannelPricing(effectiveCostNum, addTargetMargin);
+                              const defaultSellDisplay =
+                                vpEntry.costPrice !== ""
+                                  ? String(vEst.suggestedPosPrice || 0)
+                                  : sellingPrice || (vEst.suggestedPosPrice ? String(vEst.suggestedPosPrice) : "0");
+
+                              return (
+                                <tr key={i} className="hover:bg-slate-50 dark:hover:bg-[#252526]">
+                                  <td className="px-3 py-2 font-medium text-slate-800 dark:text-white">
+                                    {v.combinationName || "Sản phẩm đơn"}
+                                  </td>
+                                  <td className="px-3 py-2 font-mono font-bold text-amber-600 dark:text-amber-400">
+                                    {v.sku}
+                                  </td>
+                                  {addPricingMode === "MANUAL" && previewData.previewVariants.length > 1 ? (
+                                    <>
+                                      <td className="px-3 py-1.5">
+                                        <Input
+                                          type="text"
+                                          inputMode="numeric"
+                                          value={formatThousandDots(vpEntry.costPrice)}
+                                          onChange={(e) => {
+                                            const rawCost = parseThousandDots(e.target.value);
+                                            const newCostNum = parseFloat(rawCost) || 0;
+                                            const newEst = computeEstimatedChannelPricing(newCostNum, addTargetMargin);
+                                            setAddVariantPrices((prev) => {
+                                              const cur = prev[v.combinationName] || { costPrice: "", sellingPrice: "", isAutoSelling: true };
+                                              const shouldAutoSell = cur.isAutoSelling !== false || cur.sellingPrice === "";
+                                              return {
+                                                ...prev,
+                                                [v.combinationName]: {
+                                                  costPrice: rawCost,
+                                                  sellingPrice:
+                                                    rawCost === ""
+                                                      ? cur.isAutoSelling !== false
+                                                        ? ""
+                                                        : cur.sellingPrice
+                                                      : shouldAutoSell && newEst.suggestedPosPrice > 0
+                                                      ? String(newEst.suggestedPosPrice)
+                                                      : cur.sellingPrice,
+                                                  isAutoSelling: shouldAutoSell,
+                                                },
+                                              };
+                                            });
+                                          }}
+                                          placeholder={costPrice ? `Chung: ${formatThousandDots(costPrice)}` : "0"}
+                                          className="h-7 text-xs font-mono px-2 dark:bg-[#2D2D30] dark:border-[#3C3C3C] dark:text-white"
+                                        />
+                                      </td>
+                                      <td className="px-3 py-1.5">
+                                        <div className="space-y-1">
+                                          <Input
+                                            type="text"
+                                            inputMode="numeric"
+                                            value={formatThousandDots(vpEntry.sellingPrice)}
+                                            onChange={(e) => {
+                                              const rawSell = parseThousandDots(e.target.value);
+                                              setAddVariantPrices((prev) => {
+                                                const cur = prev[v.combinationName] || { costPrice: "", sellingPrice: "" };
+                                                return {
+                                                  ...prev,
+                                                  [v.combinationName]: {
+                                                    ...cur,
+                                                    sellingPrice: rawSell,
+                                                    isAutoSelling: rawSell === "",
+                                                  },
+                                                };
+                                              });
+                                            }}
+                                            placeholder={defaultSellDisplay && defaultSellDisplay !== "0" ? `Gợi ý: ${formatThousandDots(defaultSellDisplay)}` : "0"}
+                                            className="h-7 text-xs font-mono font-bold text-emerald-700 dark:text-emerald-400 px-2 dark:bg-[#2D2D30] dark:border-[#3C3C3C]"
+                                          />
+                                          {vEst.suggestedPosPrice > 0 && (
+                                            <div className="flex items-center justify-between gap-1 text-[10px]">
+                                              <span className="text-indigo-600 dark:text-indigo-400 font-mono">
+                                                POS: {vEst.suggestedPosPrice.toLocaleString("vi-VN")}đ • Sàn: {vEst.suggestedShopeePrice.toLocaleString("vi-VN")}đ
+                                              </span>
+                                              {vpEntry.sellingPrice !== String(vEst.suggestedPosPrice) && (
+                                                <button
+                                                  type="button"
+                                                  onClick={() =>
+                                                    setAddVariantPrices((prev) => ({
+                                                      ...prev,
+                                                      [v.combinationName]: {
+                                                        ...(prev[v.combinationName] || { costPrice: vpEntry.costPrice }),
+                                                        sellingPrice: String(vEst.suggestedPosPrice),
+                                                        isAutoSelling: true,
+                                                      },
+                                                    }))
+                                                  }
+                                                  className="text-emerald-600 dark:text-emerald-400 hover:underline font-bold shrink-0"
+                                                >
+                                                  Áp dụng
+                                                </button>
+                                              )}
+                                            </div>
+                                          )}
+                                        </div>
+                                      </td>
+                                    </>
+                                  ) : (
+                                    <td className="px-3 py-2 text-right font-mono text-[11px] text-slate-500 dark:text-[#888888]">
+                                      {v.sku.length} ký tự
+                                    </td>
+                                  )}
+                                  <td className="px-3 py-2 text-right font-mono text-slate-600 dark:text-[#CCCCCC]">
+                                    {v.barcode}
+                                  </td>
+                                </tr>
+                              );
+                            })}
                           </tbody>
                         </table>
                       </div>
@@ -5971,77 +6920,408 @@ export function ProductsClient({
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div>
-                  <label className="block text-xs font-bold text-slate-700 dark:text-[#E0E0E0] uppercase tracking-wider mb-1">Màu sắc (phân cách bởi dấu phẩy)</label>
+                  <label className="block text-xs font-bold text-slate-700 dark:text-[#E0E0E0] uppercase tracking-wider mb-1">
+                    {editingGroup.tier1Label} (phân cách bởi dấu phẩy)
+                  </label>
                   <Input
                     value={editColorsInput}
                     onChange={(e) => setEditColorsInput(e.target.value)}
-                    placeholder="Đỏ, Đen, Xanh..."
+                    placeholder={`Nhập ${editingGroup.tier1Label.toLowerCase()}...`}
                     className="dark:bg-[#2D2D30] dark:border-[#3C3C3C] dark:text-white dark:placeholder:text-[#9D9D9D]"
                   />
                 </div>
 
                 <div>
-                  <label className="block text-xs font-bold text-slate-700 dark:text-[#E0E0E0] uppercase tracking-wider mb-1">Size (phân cách bởi dấu phẩy)</label>
+                  <label className="block text-xs font-bold text-slate-700 dark:text-[#E0E0E0] uppercase tracking-wider mb-1">
+                    {editingGroup.tier2Label} (phân cách bởi dấu phẩy)
+                  </label>
                   <Input
                     value={editSizesInput}
                     onChange={(e) => setEditSizesInput(e.target.value)}
-                    placeholder="S, M, L, XL..."
+                    placeholder={`Nhập ${editingGroup.tier2Label.toLowerCase()}...`}
                     className="dark:bg-[#2D2D30] dark:border-[#3C3C3C] dark:text-white dark:placeholder:text-[#9D9D9D]"
                   />
                 </div>
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                <div>
-                  <label className="block text-xs font-bold text-slate-700 dark:text-[#E0E0E0] uppercase tracking-wider mb-1">
-                    Giá vốn cơ sở (VNĐ)
-                  </label>
-                  <Input
-                    type="number"
-                    value={editCostPrice}
-                    onChange={(e) => setEditCostPrice(e.target.value)}
-                    className="dark:bg-[#2D2D30] dark:border-[#3C3C3C] dark:text-white font-mono"
-                  />
+              <div className="space-y-3">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  <div>
+                    <label className="block text-xs font-bold text-slate-700 dark:text-[#E0E0E0] uppercase tracking-wider mb-1">
+                      Giá nhập cơ sở chung (VNĐ)
+                    </label>
+                    <Input
+                      type="text"
+                      inputMode="numeric"
+                      value={formatThousandDots(editCostPrice)}
+                      onChange={(e) => {
+                        const rawCost = parseThousandDots(e.target.value);
+                        const prevCostNum = parseFloat(editCostPrice) || 0;
+                        const prevEst = computeEstimatedChannelPricing(prevCostNum, editTargetMargin);
+                        const newCostNum = parseFloat(rawCost) || 0;
+                        const newEst = computeEstimatedChannelPricing(newCostNum, editTargetMargin);
+
+                        setEditCostPrice(rawCost);
+                        if (
+                          newEst.suggestedPosPrice > 0 &&
+                          (editSellingPrice === "" ||
+                            editSellingPrice === "0" ||
+                            editSellingPrice === String(prevEst.suggestedPosPrice))
+                        ) {
+                          setEditSellingPrice(String(newEst.suggestedPosPrice));
+                        }
+                        if (editingGroup && editingGroup.variants.length > 0) {
+                          setEditVariantPrices((prev) => {
+                            const next = { ...prev };
+                            for (const v of editingGroup.variants) {
+                              const cur = next[v.id] || {
+                                costPrice: String(v.costPrice || 0),
+                                sellingPrice: String(v.sellingPrice || 0),
+                              };
+                              // Only auto-sync variants whose cost matched the previous common cost (or 0)
+                              if (cur.costPrice === editCostPrice || cur.costPrice === "0" || cur.costPrice === "") {
+                                next[v.id] = {
+                                  costPrice: rawCost,
+                                  sellingPrice:
+                                    newEst.suggestedPosPrice > 0 &&
+                                    (cur.sellingPrice === "" ||
+                                      cur.sellingPrice === "0" ||
+                                      cur.sellingPrice === String(prevEst.suggestedPosPrice) ||
+                                      cur.sellingPrice === editSellingPrice)
+                                      ? String(newEst.suggestedPosPrice)
+                                      : cur.sellingPrice,
+                                };
+                              }
+                            }
+                            return next;
+                          });
+                        }
+                      }}
+                      placeholder="0"
+                      className="dark:bg-[#2D2D30] dark:border-[#3C3C3C] dark:text-white font-mono"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-bold text-slate-700 dark:text-[#E0E0E0] uppercase tracking-wider mb-1">
+                      Giá bán chính thức chung (VNĐ)
+                    </label>
+                    <Input
+                      type="text"
+                      inputMode="numeric"
+                      value={formatThousandDots(editSellingPrice)}
+                      onChange={(e) => {
+                        const rawSell = parseThousandDots(e.target.value);
+                        const prevSell = editSellingPrice;
+                        setEditSellingPrice(rawSell);
+                        if (editingGroup && editingGroup.variants.length > 0) {
+                          setEditVariantPrices((prev) => {
+                            const next = { ...prev };
+                            for (const v of editingGroup.variants) {
+                              const cur = next[v.id] || {
+                                costPrice: String(v.costPrice || 0),
+                                sellingPrice: String(v.sellingPrice || 0),
+                              };
+                              if (cur.sellingPrice === prevSell || cur.sellingPrice === "0" || cur.sellingPrice === "") {
+                                next[v.id] = { ...cur, sellingPrice: rawSell };
+                              }
+                            }
+                            return next;
+                          });
+                        }
+                      }}
+                      placeholder="0"
+                      className="dark:bg-[#2D2D30] dark:border-[#3C3C3C] dark:text-white font-mono"
+                    />
+                  </div>
                 </div>
 
-                <div>
-                  <label className="block text-xs font-bold text-slate-700 dark:text-[#E0E0E0] uppercase tracking-wider mb-1">
-                    Giá bán (VNĐ) *
-                  </label>
-                  <Input
-                    type="number"
-                    value={editSellingPrice}
-                    onChange={(e) => setEditSellingPrice(e.target.value)}
-                    className="dark:bg-[#2D2D30] dark:border-[#3C3C3C] dark:text-white font-mono"
-                    required
-                  />
-                  {(() => {
-                    const sug = editingGroup.variants.find((v) => (v.suggestedPrice || 0) > 0)?.suggestedPrice || 0;
-                    if (sug > 0) {
-                      return (
-                        <div className="mt-1.5 p-2 rounded-lg bg-amber-50 dark:bg-amber-950/30 border border-amber-200/80 dark:border-amber-800/40 flex items-center justify-between text-xs">
-                          <div className="flex items-center gap-1.5 text-amber-800 dark:text-amber-300">
-                            <Sparkles className="w-3.5 h-3.5 text-amber-500 flex-shrink-0" />
-                            <span>
-                              Gợi ý từ đơn NSX:{" "}
-                              <strong className="font-mono font-bold">
-                                {(sug).toLocaleString("vi-VN")} ₫
-                              </strong>
-                            </span>
-                          </div>
-                          <button
-                            type="button"
-                            onClick={() => setEditSellingPrice(String(sug))}
-                            className="px-2 py-0.5 rounded bg-amber-200 hover:bg-amber-300 dark:bg-amber-800 dark:hover:bg-amber-700 text-amber-950 dark:text-amber-100 font-semibold text-[11px] transition-colors"
-                          >
-                            Dùng giá này
-                          </button>
+                {editEstimatedPricing.baseCost > 0 && (
+                  <div className="p-3 rounded-xl bg-slate-50 dark:bg-[#1E1E22] border border-indigo-200/80 dark:border-indigo-800/50 space-y-2.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 dark:border-neutral-800 pb-2">
+                      <span className="text-xs font-bold text-indigo-700 dark:text-indigo-300 flex items-center gap-1.5">
+                        <Calculator className="h-3.5 w-3.5 text-indigo-500" />
+                        Giá bán tự động các kênh (từ giá nhập {editEstimatedPricing.baseCost.toLocaleString("vi-VN")} ₫)
+                      </span>
+                      <div className="flex items-center gap-1.5 text-xs">
+                        <span className="text-slate-500 dark:text-neutral-400 font-medium">Lợi nhuận kỳ vọng:</span>
+                        <div className="relative w-20">
+                          <Input
+                            type="text"
+                            inputMode="numeric"
+                            value={editTargetMarginStr}
+                            onChange={(e) => {
+                              const raw = e.target.value.replace(/[^\d.]/g, "");
+                              setEditTargetMarginStr(raw);
+                              const num = parseFloat(raw);
+                              if (!isNaN(num) && num > 0) {
+                                setEditTargetMargin(Math.min(85, Math.max(1, num)) / 100);
+                              }
+                            }}
+                            onBlur={() => {
+                              const num = parseFloat(editTargetMarginStr);
+                              const clamped = isNaN(num) || num <= 0 ? 30 : Math.min(85, Math.max(5, Math.round(num)));
+                              setEditTargetMarginStr(String(clamped));
+                              setEditTargetMargin(clamped / 100);
+                            }}
+                            placeholder="30"
+                            className="h-7 text-xs font-mono font-bold pr-5 text-right bg-white dark:bg-[#2D2D30] dark:border-[#3C3C3C] dark:text-white"
+                          />
+                          <span className="absolute right-1.5 top-1.5 text-[11px] font-bold text-slate-400">%</span>
                         </div>
-                      );
-                    }
-                    return null;
-                  })()}
-                </div>
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-xs">
+                      <div className="p-2 rounded-lg bg-emerald-50/80 dark:bg-emerald-950/30 border border-emerald-200/70 dark:border-emerald-800/50 flex flex-col justify-between gap-1.5">
+                        <div>
+                          <span className="text-[11px] font-semibold text-emerald-800 dark:text-emerald-300 block">
+                            🏪 POS & Web (+{channelFeeSummary.posTaxPercent}% thuế)
+                          </span>
+                          <span className="text-sm font-black font-mono text-emerald-700 dark:text-emerald-400">
+                            {editEstimatedPricing.suggestedPosPrice.toLocaleString("vi-VN")} ₫
+                          </span>
+                          {unitFixedCost > 0 && (
+                            <span className="text-[10px] text-slate-500 dark:text-neutral-400 block">
+                              (+{unitFixedCost.toLocaleString("vi-VN")}đ phí cố định/cái)
+                            </span>
+                          )}
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setEditSellingPrice(String(editEstimatedPricing.suggestedPosPrice));
+                            if (editingGroup && editingGroup.variants.length > 0) {
+                              setEditVariantPrices((prev) => {
+                                const next = { ...prev };
+                                for (const v of editingGroup.variants) {
+                                  const cur = next[v.id] || {
+                                    costPrice: String(v.costPrice || 0),
+                                    sellingPrice: String(v.sellingPrice || 0),
+                                  };
+                                  const vEst = computeEstimatedChannelPricing(parseFloat(cur.costPrice) || 0, editTargetMargin);
+                                  next[v.id] = {
+                                    ...cur,
+                                    sellingPrice: String(vEst.suggestedPosPrice || editEstimatedPricing.suggestedPosPrice),
+                                  };
+                                }
+                                return next;
+                              });
+                            }
+                          }}
+                          className="w-full py-1 px-2 rounded bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-[11px] transition-colors flex items-center justify-center gap-1"
+                        >
+                          <Check className="h-3 w-3" /> Dùng giá POS/Web
+                        </button>
+                      </div>
+
+                      <div className="p-2 rounded-lg bg-orange-50/80 dark:bg-orange-950/30 border border-orange-200/70 dark:border-orange-800/50 flex flex-col justify-between gap-1.5">
+                        <div>
+                          <span className="text-[11px] font-semibold text-orange-800 dark:text-orange-300 block">
+                            🛒 Sàn Shopee
+                          </span>
+                          <span className="text-sm font-black font-mono text-orange-700 dark:text-orange-400">
+                            {editEstimatedPricing.suggestedShopeePrice.toLocaleString("vi-VN")} ₫
+                          </span>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setEditSellingPrice(String(editEstimatedPricing.suggestedShopeePrice));
+                            if (editingGroup && editingGroup.variants.length > 0) {
+                              setEditVariantPrices((prev) => {
+                                const next = { ...prev };
+                                for (const v of editingGroup.variants) {
+                                  const cur = next[v.id] || {
+                                    costPrice: String(v.costPrice || 0),
+                                    sellingPrice: String(v.sellingPrice || 0),
+                                  };
+                                  const vEst = computeEstimatedChannelPricing(parseFloat(cur.costPrice) || 0, editTargetMargin);
+                                  next[v.id] = {
+                                    ...cur,
+                                    sellingPrice: String(vEst.suggestedShopeePrice || editEstimatedPricing.suggestedShopeePrice),
+                                  };
+                                }
+                                return next;
+                              });
+                            }
+                          }}
+                          className="w-full py-1 px-2 rounded bg-orange-600 hover:bg-orange-700 text-white font-bold text-[11px] transition-colors flex items-center justify-center gap-1"
+                        >
+                          <Check className="h-3 w-3" /> Dùng giá Shopee
+                        </button>
+                      </div>
+
+                      <div className="p-2 rounded-lg bg-white dark:bg-[#252529] border border-slate-200 dark:border-neutral-700 flex flex-col justify-between gap-1.5">
+                        <div>
+                          <span className="text-[11px] font-semibold text-slate-700 dark:text-neutral-300 block">
+                            🎵 TikTok Shop
+                          </span>
+                          <span className="text-sm font-black font-mono text-slate-900 dark:text-white">
+                            {editEstimatedPricing.suggestedTiktokPrice.toLocaleString("vi-VN")} ₫
+                          </span>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setEditSellingPrice(String(editEstimatedPricing.suggestedTiktokPrice));
+                            if (editingGroup && editingGroup.variants.length > 0) {
+                              setEditVariantPrices((prev) => {
+                                const next = { ...prev };
+                                for (const v of editingGroup.variants) {
+                                  const cur = next[v.id] || {
+                                    costPrice: String(v.costPrice || 0),
+                                    sellingPrice: String(v.sellingPrice || 0),
+                                  };
+                                  const vEst = computeEstimatedChannelPricing(parseFloat(cur.costPrice) || 0, editTargetMargin);
+                                  next[v.id] = {
+                                    ...cur,
+                                    sellingPrice: String(vEst.suggestedTiktokPrice || editEstimatedPricing.suggestedTiktokPrice),
+                                  };
+                                }
+                                return next;
+                              });
+                            }
+                          }}
+                          className="w-full py-1 px-2 rounded bg-slate-800 hover:bg-slate-900 dark:bg-neutral-700 dark:hover:bg-neutral-600 text-white font-bold text-[11px] transition-colors flex items-center justify-center gap-1"
+                        >
+                          <Check className="h-3 w-3" /> Dùng giá TikTok
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                )}
+
+                {/* Bảng thiết lập Giá nhập & Giá bán riêng cho từng phân loại trong cụm */}
+                {editingGroup.variants.length > 1 && (
+                  <div className="p-3 rounded-xl border border-slate-200 dark:border-[#3C3C3C] bg-slate-50/60 dark:bg-[#1E1E22] space-y-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="text-xs font-bold text-slate-800 dark:text-[#E0E0E0] uppercase tracking-wider flex items-center gap-1.5">
+                        <Layers className="h-3.5 w-3.5 text-indigo-500" />
+                        Giá nhập & Giá bán riêng theo từng phân loại ({editingGroup.variants.length} biến thể)
+                      </span>
+                      <span className="text-[11px] text-slate-500 dark:text-neutral-400">
+                        Nhập giá nhập riêng → Tự động tính giá bán gợi ý
+                      </span>
+                    </div>
+                    <div className="max-h-56 overflow-y-auto hover-scrollbars rounded-lg border border-slate-200 dark:border-[#333333] bg-white dark:bg-[#252526]">
+                      <table className="w-full text-xs text-left">
+                        <thead className="bg-slate-50 dark:bg-[#202022] text-slate-600 dark:text-neutral-300 sticky top-0 border-b border-slate-200 dark:border-[#333333] z-10">
+                          <tr>
+                            <th className="px-2.5 py-2 font-semibold">Phân loại / SKU</th>
+                            <th className="px-2.5 py-2 font-semibold w-36">Giá nhập (VNĐ)</th>
+                            <th className="px-2.5 py-2 font-semibold w-44">Giá bán (VNĐ)</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-100 dark:divide-[#333333]">
+                          {editingGroup.variants.map((v) => {
+                            const vp = editVariantPrices[v.id] || {
+                              costPrice: String(v.costPrice || 0),
+                              sellingPrice: String(v.sellingPrice || 0),
+                            };
+                            const vCostNum = parseFloat(vp.costPrice) || 0;
+                            const vEst = computeEstimatedChannelPricing(vCostNum, editTargetMargin);
+                            const variantLabel =
+                              [v.colorName, v.sizeName].filter(Boolean).join(" • ") || v.sku;
+
+                            return (
+                              <tr key={v.id} className="hover:bg-slate-50/70 dark:hover:bg-[#2A2A2D]">
+                                <td className="px-2.5 py-2">
+                                  <div className="font-semibold text-slate-800 dark:text-white">{variantLabel}</div>
+                                  <div className="font-mono text-[10px] text-indigo-600 dark:text-indigo-400">{v.sku}</div>
+                                </td>
+                                <td className="px-2.5 py-2">
+                                  <Input
+                                    type="text"
+                                    inputMode="numeric"
+                                    value={formatThousandDots(vp.costPrice)}
+                                    onChange={(e) => {
+                                      const rawCost = parseThousandDots(e.target.value);
+                                      const prevCostNum = parseFloat(vp.costPrice) || 0;
+                                      const prevEst = computeEstimatedChannelPricing(prevCostNum, editTargetMargin);
+                                      const nextCostNum = parseFloat(rawCost) || 0;
+                                      const nextEst = computeEstimatedChannelPricing(nextCostNum, editTargetMargin);
+
+                                      setEditVariantPrices((prev) => {
+                                        const cur = prev[v.id] || {
+                                          costPrice: String(v.costPrice || 0),
+                                          sellingPrice: String(v.sellingPrice || 0),
+                                        };
+                                        const shouldAutoUpdateSelling =
+                                          nextEst.suggestedPosPrice > 0 &&
+                                          (cur.sellingPrice === "" ||
+                                            cur.sellingPrice === "0" ||
+                                            cur.sellingPrice === String(prevEst.suggestedPosPrice) ||
+                                            cur.sellingPrice === String(v.suggestedPrice || 0));
+
+                                        return {
+                                          ...prev,
+                                          [v.id]: {
+                                            costPrice: rawCost,
+                                            sellingPrice: shouldAutoUpdateSelling
+                                              ? String(nextEst.suggestedPosPrice)
+                                              : cur.sellingPrice,
+                                          },
+                                        };
+                                      });
+                                    }}
+                                    placeholder="0"
+                                    className="h-7 text-xs font-mono px-2 dark:bg-[#2D2D30] dark:border-[#3C3C3C] dark:text-white"
+                                  />
+                                </td>
+                                <td className="px-2.5 py-2">
+                                  <div className="space-y-1">
+                                    <Input
+                                      type="text"
+                                      inputMode="numeric"
+                                      value={formatThousandDots(vp.sellingPrice)}
+                                      onChange={(e) => {
+                                        const rawSell = parseThousandDots(e.target.value);
+                                        setEditVariantPrices((prev) => ({
+                                          ...prev,
+                                          [v.id]: {
+                                            ...(prev[v.id] || { costPrice: String(v.costPrice || 0) }),
+                                            sellingPrice: rawSell,
+                                          },
+                                        }));
+                                      }}
+                                      placeholder="0"
+                                      className="h-7 text-xs font-mono font-bold text-emerald-700 dark:text-emerald-400 px-2 dark:bg-[#2D2D30] dark:border-[#3C3C3C]"
+                                    />
+                                    {vEst.suggestedPosPrice > 0 && (
+                                      <div className="flex items-center justify-between gap-1 text-[10px]">
+                                        <span className="text-indigo-600 dark:text-indigo-400 font-mono">
+                                          💡 POS: {vEst.suggestedPosPrice.toLocaleString("vi-VN")}đ
+                                        </span>
+                                        {vp.sellingPrice !== String(vEst.suggestedPosPrice) && (
+                                          <button
+                                            type="button"
+                                            onClick={() =>
+                                              setEditVariantPrices((prev) => ({
+                                                ...prev,
+                                                [v.id]: {
+                                                  ...(prev[v.id] || { costPrice: vp.costPrice }),
+                                                  sellingPrice: String(vEst.suggestedPosPrice),
+                                                },
+                                              }))
+                                            }
+                                            className="text-emerald-600 dark:text-emerald-400 hover:underline font-bold shrink-0"
+                                          >
+                                            Dùng giá này
+                                          </button>
+                                        )}
+                                      </div>
+                                    )}
+                                  </div>
+                                </td>
+                              </tr>
+                            );
+                          })}
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
+                )}
               </div>
 
               <div className="flex items-center justify-between border-t dark:border-[#333333] pt-4">
@@ -6050,10 +7330,10 @@ export function ProductsClient({
                   variant="outline"
                   onClick={async () => {
                     if (!editingGroup) return;
-                    const groupTitle = editingGroup.colorName ? `${editingGroup.name} - Màu ${editingGroup.colorName}` : editingGroup.name;
+                    const groupTitle = editingGroup.colorName ? `${editingGroup.name} - ${editingGroup.tier1ShortLabel} ${editingGroup.colorName}` : editingGroup.name;
                     const ok = await confirm({
                       title: `Xác nhận xóa cụm sản phẩm?`,
-                      description: `Bạn có chắc muốn xóa vĩnh viễn cụm sản phẩm "${groupTitle}" (Mã gốc: ${editingGroup.baseSku}xx) cùng toàn bộ ${editingGroup.variants.length} biến thể size của màu này?`,
+                      description: `Bạn có chắc muốn xóa vĩnh viễn cụm sản phẩm "${groupTitle}" (Mã gốc: ${editingGroup.baseSku}xx) cùng toàn bộ ${editingGroup.variants.length} biến thể của cụm này?`,
                       confirmLabel: "Xóa toàn bộ",
                       cancelLabel: "Hủy",
                       tone: "destructive",
@@ -6145,7 +7425,9 @@ export function ProductsClient({
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div>
-                  <label className="block text-xs font-bold text-slate-700 dark:text-[#E0E0E0] uppercase tracking-wider mb-1">Màu sắc</label>
+                  <label className="block text-xs font-bold text-slate-700 dark:text-[#E0E0E0] uppercase tracking-wider mb-1">
+                    {getProductTierLabels(editingVariant).tier1Label}
+                  </label>
                   <Input
                     value={editColorName}
                     onChange={(e) => setEditColorName(e.target.value)}
@@ -6154,7 +7436,9 @@ export function ProductsClient({
                 </div>
 
                 <div>
-                  <label className="block text-xs font-bold text-slate-700 dark:text-[#E0E0E0] uppercase tracking-wider mb-1">Size</label>
+                  <label className="block text-xs font-bold text-slate-700 dark:text-[#E0E0E0] uppercase tracking-wider mb-1">
+                    {getProductTierLabels(editingVariant).tier2Label}
+                  </label>
                   <Input
                     value={editSizeName}
                     onChange={(e) => setEditSizeName(e.target.value)}
@@ -6163,51 +7447,152 @@ export function ProductsClient({
                 </div>
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                <div>
-                  <label className="block text-xs font-bold text-slate-700 dark:text-[#E0E0E0] uppercase tracking-wider mb-1">
-                    Giá vốn cơ sở (VNĐ)
-                  </label>
-                  <Input
-                    type="number"
-                    value={editCostPrice}
-                    onChange={(e) => setEditCostPrice(e.target.value)}
-                    className="dark:bg-[#2D2D30] dark:border-[#3C3C3C] dark:text-white font-mono"
-                  />
+              <div className="space-y-3">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  <div>
+                    <label className="block text-xs font-bold text-slate-700 dark:text-[#E0E0E0] uppercase tracking-wider mb-1">
+                      Giá nhập cơ sở (VNĐ)
+                    </label>
+                    <Input
+                      type="text"
+                      inputMode="numeric"
+                      value={formatThousandDots(editCostPrice)}
+                      onChange={(e) => {
+                        const rawCost = parseThousandDots(e.target.value);
+                        const prevCostNum = parseFloat(editCostPrice) || 0;
+                        const prevEst = computeEstimatedChannelPricing(prevCostNum, editTargetMargin);
+                        const nextCostNum = parseFloat(rawCost) || 0;
+                        const nextEst = computeEstimatedChannelPricing(nextCostNum, editTargetMargin);
+
+                        setEditCostPrice(rawCost);
+                        if (
+                          nextEst.suggestedPosPrice > 0 &&
+                          (editSellingPrice === "" ||
+                            editSellingPrice === "0" ||
+                            editSellingPrice === String(prevEst.suggestedPosPrice) ||
+                            editSellingPrice === String(editingVariant?.suggestedPrice || 0))
+                        ) {
+                          setEditSellingPrice(String(nextEst.suggestedPosPrice));
+                        }
+                      }}
+                      placeholder="0"
+                      className="dark:bg-[#2D2D30] dark:border-[#3C3C3C] dark:text-white font-mono"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-bold text-slate-700 dark:text-[#E0E0E0] uppercase tracking-wider mb-1">
+                      Giá bán chính thức (VNĐ)
+                    </label>
+                    <Input
+                      type="text"
+                      inputMode="numeric"
+                      value={formatThousandDots(editSellingPrice)}
+                      onChange={(e) => setEditSellingPrice(parseThousandDots(e.target.value))}
+                      placeholder="0"
+                      className="dark:bg-[#2D2D30] dark:border-[#3C3C3C] dark:text-white font-mono"
+                    />
+                  </div>
                 </div>
 
-                <div>
-                  <label className="block text-xs font-bold text-slate-700 dark:text-[#E0E0E0] uppercase tracking-wider mb-1">
-                    Giá bán (VNĐ) *
-                  </label>
-                  <Input
-                    type="number"
-                    value={editSellingPrice}
-                    onChange={(e) => setEditSellingPrice(e.target.value)}
-                    className="dark:bg-[#2D2D30] dark:border-[#3C3C3C] dark:text-white font-mono"
-                    required
-                  />
-                  {((editingVariant.suggestedPrice || 0) > 0) && (
-                    <div className="mt-1.5 p-2 rounded-lg bg-amber-50 dark:bg-amber-950/30 border border-amber-200/80 dark:border-amber-800/40 flex items-center justify-between text-xs">
-                      <div className="flex items-center gap-1.5 text-amber-800 dark:text-amber-300">
-                        <Sparkles className="w-3.5 h-3.5 text-amber-500 flex-shrink-0" />
-                        <span>
-                          Gợi ý từ đơn NSX:{" "}
-                          <strong className="font-mono font-bold">
-                            {(editingVariant.suggestedPrice || 0).toLocaleString("vi-VN")} ₫
-                          </strong>
-                        </span>
+                {editEstimatedPricing.baseCost > 0 && (
+                  <div className="p-3 rounded-xl bg-slate-50 dark:bg-[#1E1E22] border border-indigo-200/80 dark:border-indigo-800/50 space-y-2.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 dark:border-neutral-800 pb-2">
+                      <span className="text-xs font-bold text-indigo-700 dark:text-indigo-300 flex items-center gap-1.5">
+                        <Calculator className="h-3.5 w-3.5 text-indigo-500" />
+                        Giá bán tự động các kênh (từ giá nhập {editEstimatedPricing.baseCost.toLocaleString("vi-VN")} ₫)
+                      </span>
+                      <div className="flex items-center gap-1.5 text-xs">
+                        <span className="text-slate-500 dark:text-neutral-400 font-medium">Lợi nhuận kỳ vọng:</span>
+                        <div className="relative w-20">
+                          <Input
+                            type="text"
+                            inputMode="numeric"
+                            value={editTargetMarginStr}
+                            onChange={(e) => {
+                              const raw = e.target.value.replace(/[^\d.]/g, "");
+                              setEditTargetMarginStr(raw);
+                              const num = parseFloat(raw);
+                              if (!isNaN(num) && num > 0) {
+                                setEditTargetMargin(Math.min(85, Math.max(1, num)) / 100);
+                              }
+                            }}
+                            onBlur={() => {
+                              const num = parseFloat(editTargetMarginStr);
+                              const clamped = isNaN(num) || num <= 0 ? 30 : Math.min(85, Math.max(5, Math.round(num)));
+                              setEditTargetMarginStr(String(clamped));
+                              setEditTargetMargin(clamped / 100);
+                            }}
+                            placeholder="30"
+                            className="h-7 text-xs font-mono font-bold pr-5 text-right bg-white dark:bg-[#2D2D30] dark:border-[#3C3C3C] dark:text-white"
+                          />
+                          <span className="absolute right-1.5 top-1.5 text-[11px] font-bold text-slate-400">%</span>
+                        </div>
                       </div>
-                      <button
-                        type="button"
-                        onClick={() => setEditSellingPrice(String(editingVariant.suggestedPrice || 0))}
-                        className="px-2 py-0.5 rounded bg-amber-200 hover:bg-amber-300 dark:bg-amber-800 dark:hover:bg-amber-700 text-amber-950 dark:text-amber-100 font-semibold text-[11px] transition-colors"
-                      >
-                        Dùng giá này
-                      </button>
                     </div>
-                  )}
-                </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-xs">
+                      <div className="p-2 rounded-lg bg-emerald-50/80 dark:bg-emerald-950/30 border border-emerald-200/70 dark:border-emerald-800/50 flex flex-col justify-between gap-1.5">
+                        <div>
+                          <span className="text-[11px] font-semibold text-emerald-800 dark:text-emerald-300 block">
+                            🏪 POS & Web (+{channelFeeSummary.posTaxPercent}% thuế)
+                          </span>
+                          <span className="text-sm font-black font-mono text-emerald-700 dark:text-emerald-400">
+                            {editEstimatedPricing.suggestedPosPrice.toLocaleString("vi-VN")} ₫
+                          </span>
+                          {unitFixedCost > 0 && (
+                            <span className="text-[10px] text-slate-500 dark:text-neutral-400 block">
+                              (+{unitFixedCost.toLocaleString("vi-VN")}đ phí cố định/cái)
+                            </span>
+                          )}
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => setEditSellingPrice(String(editEstimatedPricing.suggestedPosPrice))}
+                          className="w-full py-1 px-2 rounded bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-[11px] transition-colors flex items-center justify-center gap-1"
+                        >
+                          <Check className="h-3 w-3" /> Dùng giá POS/Web
+                        </button>
+                      </div>
+
+                      <div className="p-2 rounded-lg bg-orange-50/80 dark:bg-orange-950/30 border border-orange-200/70 dark:border-orange-800/50 flex flex-col justify-between gap-1.5">
+                        <div>
+                          <span className="text-[11px] font-semibold text-orange-800 dark:text-orange-300 block">
+                            🛒 Sàn Shopee
+                          </span>
+                          <span className="text-sm font-black font-mono text-orange-700 dark:text-orange-400">
+                            {editEstimatedPricing.suggestedShopeePrice.toLocaleString("vi-VN")} ₫
+                          </span>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => setEditSellingPrice(String(editEstimatedPricing.suggestedShopeePrice))}
+                          className="w-full py-1 px-2 rounded bg-orange-600 hover:bg-orange-700 text-white font-bold text-[11px] transition-colors flex items-center justify-center gap-1"
+                        >
+                          <Check className="h-3 w-3" /> Dùng giá Shopee
+                        </button>
+                      </div>
+
+                      <div className="p-2 rounded-lg bg-white dark:bg-[#252529] border border-slate-200 dark:border-neutral-700 flex flex-col justify-between gap-1.5">
+                        <div>
+                          <span className="text-[11px] font-semibold text-slate-700 dark:text-neutral-300 block">
+                            🎵 TikTok Shop
+                          </span>
+                          <span className="text-sm font-black font-mono text-slate-900 dark:text-white">
+                            {editEstimatedPricing.suggestedTiktokPrice.toLocaleString("vi-VN")} ₫
+                          </span>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => setEditSellingPrice(String(editEstimatedPricing.suggestedTiktokPrice))}
+                          className="w-full py-1 px-2 rounded bg-slate-800 hover:bg-slate-900 dark:bg-neutral-700 dark:hover:bg-neutral-600 text-white font-bold text-[11px] transition-colors flex items-center justify-center gap-1"
+                        >
+                          <Check className="h-3 w-3" /> Dùng giá TikTok
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                )}
               </div>
 
               <div className="flex items-center justify-between border-t dark:border-[#333333] pt-4">
@@ -6216,9 +7601,10 @@ export function ProductsClient({
                   variant="outline"
                   onClick={async () => {
                     if (!editingVariant) return;
+                    const { tier1ShortLabel, tier2Label } = getProductTierLabels(editingVariant);
                     const ok = await confirm({
                       title: `Xóa biến thể SKU "${editingVariant.sku}"?`,
-                      description: `Bạn có chắc muốn xóa biến thể SKU "${editingVariant.sku}" (${editingVariant.colorName || "Không màu"} - Size ${editingVariant.sizeName || "—"})?`,
+                      description: `Bạn có chắc muốn xóa biến thể SKU "${editingVariant.sku}" (${editingVariant.colorName ? `${tier1ShortLabel}: ${editingVariant.colorName}` : "Đơn"}${editingVariant.sizeName ? ` - ${tier2Label}: ${editingVariant.sizeName}` : ""})?`,
                       confirmLabel: "Xóa biến thể",
                       cancelLabel: "Hủy",
                       tone: "destructive",
@@ -6249,6 +7635,141 @@ export function ProductsClient({
                 </div>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* Modal Cảnh Báo Chênh Lệch Giá Nhập Thực Tế so với Giá Nhập Cơ Sở */}
+      {poPriceVarianceAlerts.length > 0 && (
+        <div className="fixed inset-0 z-[120] flex items-center justify-center bg-black/75 backdrop-blur-md p-4 overflow-y-auto animate-in fade-in duration-150">
+          <div className="bg-white dark:bg-[#1E1E22] border border-rose-200 dark:border-rose-800/60 rounded-2xl shadow-2xl max-w-3xl w-full p-6 space-y-5 max-h-[90vh] overflow-y-auto">
+            <div className="flex items-start justify-between gap-3 border-b border-slate-100 dark:border-neutral-800 pb-4">
+              <div className="flex items-center gap-3">
+                <div className="h-11 w-11 rounded-2xl bg-rose-100 dark:bg-rose-950/60 text-rose-600 dark:text-rose-400 flex items-center justify-center shrink-0">
+                  <AlertTriangle className="h-6 w-6" />
+                </div>
+                <div>
+                  <h3 className="text-base font-bold text-slate-900 dark:text-white">
+                    Cảnh báo chênh lệch giá nhập thực tế ({poPriceVarianceAlerts.length} biến thể SKU)
+                  </h3>
+                  <p className="text-xs text-slate-500 dark:text-neutral-400 mt-0.5">
+                    Giá nhập thực tế trên phiếu đặt hàng chênh lệch đáng kể so với giá nhập cơ sở ban đầu. Hệ thống đã tính toán lại giá bán gợi ý mới cho các kênh.
+                  </p>
+                </div>
+              </div>
+              <button
+                onClick={() => setPoPriceVarianceAlerts([])}
+                className="text-slate-400 hover:text-slate-700 dark:hover:text-white p-1"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+
+            <div className="overflow-x-auto rounded-xl border border-slate-200 dark:border-neutral-800">
+              <table className="w-full text-xs text-left">
+                <thead>
+                  <tr className="bg-slate-50 dark:bg-[#252529] border-b border-slate-200 dark:border-neutral-800 text-slate-600 dark:text-neutral-300 font-bold uppercase">
+                    <th className="px-3 py-2.5">Sản phẩm / SKU</th>
+                    <th className="px-3 py-2.5 text-right">Giá nhập cơ sở</th>
+                    <th className="px-3 py-2.5 text-right">Giá nhập thực tế</th>
+                    <th className="px-3 py-2.5 text-right">Chênh lệch</th>
+                    <th className="px-3 py-2.5 text-right">Giá mới POS/Web</th>
+                    <th className="px-3 py-2.5 text-right">Giá mới Sàn TMĐT</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100 dark:divide-neutral-800">
+                  {poPriceVarianceAlerts.map((al, idx) => {
+                    const isIncrease = al.diffAmount > 0;
+                    return (
+                      <tr key={al.productId || idx} className="hover:bg-slate-50/70 dark:hover:bg-white/5">
+                        <td className="px-3 py-2.5">
+                          <div className="font-bold text-slate-900 dark:text-white">{al.productName}</div>
+                          <div className="font-mono text-[11px] text-indigo-600 dark:text-indigo-400 font-semibold">{al.sku}</div>
+                        </td>
+                        <td className="px-3 py-2.5 text-right font-mono text-slate-500 dark:text-neutral-400 line-through">
+                          {al.oldCostPrice.toLocaleString("vi-VN")} ₫
+                        </td>
+                        <td className="px-3 py-2.5 text-right font-mono font-bold text-slate-900 dark:text-white">
+                          {al.newCostPrice.toLocaleString("vi-VN")} ₫
+                        </td>
+                        <td className="px-3 py-2.5 text-right font-mono">
+                          <span
+                            className={cn(
+                              "inline-flex items-center px-1.5 py-0.5 rounded font-bold text-[11px]",
+                              isIncrease
+                                ? "bg-rose-50 dark:bg-rose-950/60 text-rose-600 dark:text-rose-400 border border-rose-200 dark:border-rose-800"
+                                : "bg-emerald-50 dark:bg-emerald-950/60 text-emerald-600 dark:text-emerald-400 border border-emerald-200 dark:border-emerald-800"
+                            )}
+                          >
+                            {isIncrease ? "+" : ""}
+                            {al.diffAmount.toLocaleString("vi-VN")} ₫ ({isIncrease ? "+" : ""}
+                            {al.diffPercent}%)
+                          </span>
+                        </td>
+                        <td className="px-3 py-2.5 text-right font-mono font-bold text-emerald-600 dark:text-emerald-400">
+                          {al.newSuggestedPrice.toLocaleString("vi-VN")} ₫
+                        </td>
+                        <td className="px-3 py-2.5 text-right font-mono font-bold text-orange-600 dark:text-orange-400">
+                          {al.newSuggestedShopeePrice.toLocaleString("vi-VN")} ₫
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-3 pt-2">
+              <p className="text-xs text-slate-500 dark:text-neutral-400">
+                💡 Bạn có thể cập nhật ngay giá bán chính thức theo mức giá mới hoặc giữ nguyên để xem xét tại Tab Sản phẩm.
+              </p>
+              <div className="flex items-center gap-2">
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={() => setPoPriceVarianceAlerts([])}
+                  className="text-xs font-semibold dark:bg-[#252529] dark:border-neutral-700 dark:text-neutral-200"
+                >
+                  Để sau (Xem ở Tab Sản phẩm)
+                </Button>
+                <Button
+                  type="button"
+                  onClick={async () => {
+                    try {
+                      for (const al of poPriceVarianceAlerts) {
+                        if (al.productId && al.newSuggestedPrice > 0) {
+                          const targetProd = products.find((p) => p.id === al.productId);
+                          const cleanedBreakdown =
+                            targetProd?.costBreakdown && typeof targetProd.costBreakdown === "object"
+                              ? { ...targetProd.costBreakdown, hasCostVarianceAlert: false }
+                              : undefined;
+                          await fetch(`/api/products/${al.productId}`, {
+                            method: "PUT",
+                            headers: { "Content-Type": "application/json" },
+                            body: JSON.stringify({
+                              sellingPrice: al.newSuggestedPrice,
+                              ...(cleanedBreakdown ? { costBreakdown: cleanedBreakdown } : {}),
+                            }),
+                          });
+                        }
+                      }
+                      await mutate();
+                      notify({
+                        tone: "success",
+                        title: "Đã áp dụng giá bán mới",
+                        body: `Đã cập nhật giá bán mới cho ${poPriceVarianceAlerts.length} biến thể theo giá nhập thực tế.`,
+                      });
+                      setPoPriceVarianceAlerts([]);
+                    } catch (err: any) {
+                      notify({ tone: "error", title: "Lỗi", body: err.message || "Không thể áp dụng giá mới" });
+                    }
+                  }}
+                  className="bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold shadow-sm"
+                >
+                  <Check className="h-3.5 w-3.5 mr-1.5" /> Áp dụng ngay Giá bán POS/Web mới
+                </Button>
+              </div>
+            </div>
           </div>
         </div>
       )}

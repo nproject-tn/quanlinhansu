@@ -5,7 +5,11 @@ import { uploadToS3 } from "@/lib/s3-upload";
 export const dynamic = "force-dynamic";
 
 export async function POST(request: Request) {
-  const { error } = await requireAuth(["ADMIN", "SCHEDULER", "OWNER"]);
+  const { error } = await requireAuth(["ADMIN", "SCHEDULER", "OWNER"], [
+    { module: "products", action: "EDIT" },
+    { module: "settings", action: "EDIT" },
+    { module: "stores", action: "EDIT" },
+  ]);
   if (error) return error;
 
   try {

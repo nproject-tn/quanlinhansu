@@ -44,21 +44,68 @@ export async function PUT(request: Request, { params }: Params) {
       return NextResponse.json({ error: "Không tìm thấy sản phẩm" }, { status: 404 });
     }
 
-    const { getColorCode, getSizeCode, generateSku, generateDynamicSku, generateEan8Barcode } = await import("@/lib/sku-engine");
+    const {
+      getColorCode,
+      getSizeCode,
+      generateSku,
+      generateDynamicSku,
+      getClassificationOptionCode,
+      generateEan8Barcode,
+    } = await import("@/lib/sku-engine");
 
     const newColorName = colorName !== undefined ? (colorName ? colorName.trim() : null) : existing.colorName;
     const newSizeName = sizeName !== undefined ? (sizeName ? sizeName.trim() : null) : existing.sizeName;
 
-    const colorCode = getColorCode(newColorName || "");
-    const sizeCode = getSizeCode(newSizeName || "");
+    const existingAttrs =
+      existing.classificationAttributes && Array.isArray(existing.classificationAttributes)
+        ? ([...(existing.classificationAttributes as any[])] as Array<{
+            groupName: string;
+            optionName: string;
+            code: string;
+          }>)
+        : null;
+
+    let colorCode = existing.colorCode || getColorCode(newColorName || "");
+    let sizeCode = existing.sizeCode || getSizeCode(newSizeName || "");
+    let updatedClassificationAttrs: any = existing.classificationAttributes;
+
+    if (existingAttrs && existingAttrs.length > 0) {
+      const nextAttrs = existingAttrs.map((a) => ({ ...a }));
+      if (newColorName !== existing.colorName) {
+        const g1Name = nextAttrs[0]?.groupName || "Màu sắc";
+        colorCode = newColorName ? getClassificationOptionCode(g1Name, newColorName, 0) : "00";
+        if (nextAttrs[0]) {
+          nextAttrs[0].optionName = newColorName || "";
+          nextAttrs[0].code = colorCode;
+        }
+      }
+      if (newSizeName !== existing.sizeName) {
+        if (nextAttrs.length >= 2) {
+          const g2Name = nextAttrs[1]?.groupName || "Size";
+          sizeCode = newSizeName ? getClassificationOptionCode(g2Name, newSizeName, 0) : "00";
+          nextAttrs[1].optionName = newSizeName || "";
+          nextAttrs[1].code = sizeCode;
+        } else if (newSizeName) {
+          sizeCode = getClassificationOptionCode("Size", newSizeName, 0);
+          nextAttrs.push({ groupName: "Size", optionName: newSizeName, code: sizeCode });
+        }
+      }
+      updatedClassificationAttrs = nextAttrs;
+    } else {
+      if (newColorName !== existing.colorName) {
+        colorCode = getColorCode(newColorName || "");
+      }
+      if (newSizeName !== existing.sizeName) {
+        sizeCode = getSizeCode(newSizeName || "");
+      }
+    }
 
     let newSku = existing.sku;
     if (body.sku && typeof body.sku === "string" && body.sku.trim()) {
       newSku = body.sku.trim();
     } else if (newColorName !== existing.colorName || newSizeName !== existing.sizeName) {
-      if (existing.classificationAttributes && Array.isArray(existing.classificationAttributes) && (existing.classificationAttributes as any[]).length > 0) {
-        const attrs = existing.classificationAttributes as any[];
-        const tierCodes = attrs.map((a: any) => a.code || "01");
+      if (updatedClassificationAttrs && Array.isArray(updatedClassificationAttrs) && updatedClassificationAttrs.length > 0) {
+        const tierCodes = updatedClassificationAttrs.map((a: any) => a.code || "01");
         newSku = generateDynamicSku(existing.category.codeLetter, existing.subcategory.codeLetter, existing.itemCode, tierCodes);
       } else {
         newSku = generateSku(
@@ -155,6 +202,7 @@ export async function PUT(request: Request, { params }: Params) {
         colorCode,
         sizeName: newSizeName,
         sizeCode,
+        classificationAttributes: updatedClassificationAttrs !== undefined ? updatedClassificationAttrs : existing.classificationAttributes,
         sku: newSku,
         barcode: newBarcode,
         barcodeNeedsReprint: needsReprint,

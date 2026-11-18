@@ -184,7 +184,7 @@ export async function DELETE(request: Request, { params }: Params) {
     );
   }
 
-  // 1. Xoá toàn bộ ca trong tương lai
+  // 1. Xoá toàn bộ ca và giờ làm thêm trong tương lai
   if (futureAssignmentsCount > 0) {
     await prisma.shiftAssignment.deleteMany({
       where: {
@@ -194,6 +194,14 @@ export async function DELETE(request: Request, { params }: Params) {
       },
     });
   }
+
+  await prisma.shiftOvertime.deleteMany({
+    where: {
+      companyId,
+      shiftTemplateId: id,
+      date: { gt: todayDate },
+    },
+  });
 
   // 2. Xoá các slot trống chưa có người làm (employeeId: null)
   await prisma.shiftAssignment.deleteMany({

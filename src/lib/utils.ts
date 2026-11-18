@@ -71,6 +71,36 @@ export function formatCurrency(amount: number): string {
   }).format(amount);
 }
 
+/**
+ * Định dạng số nguyên thành chuỗi có dấu chấm ngăn cách hàng nghìn (VD: 8000 -> "8.000", 8000000 -> "8.000.000").
+ * Dùng cho các ô nhập liệu số tiền (VNĐ) và số lượng sản phẩm khi người dùng đang gõ.
+ */
+export function formatThousandDots(value: number | string | null | undefined): string {
+  if (value === null || value === undefined || value === "") return "";
+  const rawStr = String(value).replace(/\D/g, "");
+  if (!rawStr) return "";
+  const cleanDigits = rawStr.replace(/^0+(?=\d)/, "");
+  return cleanDigits.replace(/\B(?=(\d{3})+(?!\d))/g, ".");
+}
+
+/**
+ * Loại bỏ dấu chấm ngăn cách hàng nghìn và các ký tự không phải số, trả về chuỗi chữ số thuần (VD: "8.000.000" -> "8000000").
+ */
+export function parseThousandDots(formatted: string | number | null | undefined): string {
+  if (formatted === null || formatted === undefined || formatted === "") return "";
+  const digits = String(formatted).replace(/\D/g, "");
+  if (!digits) return "";
+  return digits.replace(/^0+(?=\d)/, "");
+}
+
+/**
+ * Chuyển chuỗi có dấu chấm ngăn cách hàng nghìn thành kiểu số nguyên (number) (VD: "8.000" -> 8000).
+ */
+export function parseThousandNumber(formatted: string | number | null | undefined): number {
+  const clean = parseThousandDots(formatted);
+  return clean ? parseInt(clean, 10) || 0 : 0;
+}
+
 export const DAY_NAMES = [
   "Chủ nhật",
   "Thứ 2",
