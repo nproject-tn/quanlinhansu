@@ -62,6 +62,8 @@ import { FastInfoTooltip } from "@/components/ui/fast-info-tooltip";
 import { ProductSearchCombobox } from "@/components/products/product-search-combobox";
 import { ProductTagPrintModal } from "@/components/products/product-tag-modal";
 import { BatchLabelPrintModal } from "@/components/products/batch-label-modal";
+import { ProductImageCell } from "@/components/products/product-image-cell";
+import { ProductImageEditorModal, type ImageEditorMode } from "@/components/products/product-image-editor-modal";
 import { PromotionsManager } from "@/components/promotions/promotions-manager";
 import type { CostType, PricingStrategy, CostBreakdown } from "@/lib/pricing-engine";
 import {
@@ -2617,21 +2619,28 @@ export function ProductsClient({
     });
   }, [products, selectedCatId, selectedCollectionId, search]);
 
-  const [groupImages, setGroupImages] = useState<Record<string, string>>({});
+  type ImageGroupTarget = {
+    key: string;
+    name: string;
+    category: { id: string };
+    subcategory: { id: string };
+    itemCode: string;
+    colorCode?: string | null;
+    colorName?: string | null;
+    tier1ShortLabel: string;
+  };
+
+  const [groupImages, setGroupImages] = useState<Record<string, string | null>>({});
   const [uploadingGroupKey, setUploadingGroupKey] = useState<string | null>(null);
   const [brokenImages, setBrokenImages] = useState<Record<string, boolean>>({});
+  const [imageEditorState, setImageEditorState] = useState<{
+    group: ImageGroupTarget;
+    imageUrl: string;
+    mode: ImageEditorMode;
+  } | null>(null);
 
   const handleUploadGroupImage = async (
-    g: {
-      key: string;
-      name: string;
-      category: { id: string };
-      subcategory: { id: string };
-      itemCode: string;
-      colorCode?: string | null;
-      colorName?: string | null;
-      tier1ShortLabel: string;
-    },
+    g: ImageGroupTarget,
     file: File
   ) => {
     if (!canEdit) return;
@@ -2649,9 +2658,10 @@ export function ProductsClient({
 
     setUploadingGroupKey(g.key);
     try {
-      // 2. Upload to /api/upload/s3 (WebP optimization & persistent file/S3 storage)
+      // 2. Upload to /api/upload/s3 (High-res WebP optimization preserving full aspect ratio for zoom/crop)
       const formData = new FormData();
       formData.append("file", file);
+      formData.append("purpose", "product");
 
       const uploadRes = await fetch("/api/upload/s3", {
         method: "POST",
@@ -2698,6 +2708,52 @@ export function ProductsClient({
         tone: "error",
         title: "Lỗi lưu ảnh",
         body: err.message || "Không thể lưu ảnh sản phẩm",
+      });
+    } finally {
+      setUploadingGroupKey(null);
+    }
+  };
+
+  const handleDeleteGroupImage = async (g: ImageGroupTarget, previousImg: string | null) => {
+    if (!canEdit) return;
+
+    // 1. Optimistically clear image so user can immediately upload a new image
+    setGroupImages((prev) => ({ ...prev, [g.key]: null }));
+    setUploadingGroupKey(g.key);
+
+    try {
+      const saveRes = await fetch("/api/products/batch-update", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          categoryId: g.category.id,
+          subcategoryId: g.subcategory.id,
+          itemCode: g.itemCode,
+          colorCode: g.colorCode || undefined,
+          imageUrl: null,
+        }),
+      });
+
+      const saveData = await saveRes.json();
+      if (!saveRes.ok) {
+        throw new Error(saveData.error || "Không thể xóa ảnh sản phẩm");
+      }
+
+      await mutate();
+
+      const groupTitle = g.colorName ? `${g.name} (${g.tier1ShortLabel}: ${g.colorName})` : g.name;
+      notify({
+        tone: "success",
+        title: "Đã xóa ảnh sản phẩm",
+        body: `Đã gỡ ảnh của "${groupTitle}". Bấm vào ô ảnh để tải ảnh mới.`,
+      });
+    } catch (err: any) {
+      // Revert optimistic removal on failure
+      setGroupImages((prev) => ({ ...prev, [g.key]: previousImg }));
+      notify({
+        tone: "error",
+        title: "Lỗi xóa ảnh",
+        body: err.message || "Không thể xóa ảnh sản phẩm",
       });
     } finally {
       setUploadingGroupKey(null);
@@ -3217,54 +3273,39 @@ export function ProductsClient({
                             >
                               <td className="px-6 py-4 font-medium text-slate-900 dark:text-white">
                                 <div className="flex items-center gap-3">
-                                  {/* Product Thumbnail & Hover Upload Button */}
+                                  {/* Product Thumbnail with Zoom, Edit/Crop & Delete Actions */}
                                   {(() => {
-                                    const rawDisplayImg = groupImages[g.key] || g.imageUrl || g.variants.find((v) => v.imageUrl)?.imageUrl;
+                                    const rawDisplayImg =
+                                      g.key in groupImages
+                                        ? groupImages[g.key]
+                                        : g.imageUrl || g.variants.find((v) => v.imageUrl)?.imageUrl || null;
                                     const displayImg = rawDisplayImg && !brokenImages[rawDisplayImg] ? rawDisplayImg : null;
                                     const isUploading = uploadingGroupKey === g.key;
                                     return (
-                                      <div className="relative group/img shrink-0">
-                                        {displayImg ? (
-                                          <img
-                                            src={displayImg}
-                                            alt={g.name}
-                                            onError={() => setBrokenImages((prev) => ({ ...prev, [displayImg]: true }))}
-                                            className="w-[58px] h-[58px] rounded-xl object-cover border border-slate-200 dark:border-neutral-700 shadow-sm bg-white dark:bg-[#202024]"
-                                          />
-                                        ) : (
-                                          <div className="w-[58px] h-[58px] rounded-xl border border-dashed border-slate-300 dark:border-neutral-700 bg-slate-50 dark:bg-[#202024] flex flex-col items-center justify-center text-slate-400 dark:text-neutral-500 gap-0.5">
-                                            <ImageIcon className="h-5 w-5 text-slate-400 dark:text-neutral-500" />
-                                            <span className="text-[9px] font-bold uppercase">Ảnh</span>
-                                          </div>
-                                        )}
-                                        {canEdit && (
-                                          <label
-                                            onClick={(e) => e.stopPropagation()}
-                                            className={`absolute inset-0 bg-black/60 rounded-xl ${
-                                              isUploading ? "opacity-100" : "opacity-0 group-hover/img:opacity-100"
-                                            } transition-opacity flex flex-col items-center justify-center cursor-pointer text-white`}
-                                            title="Click để tải/thay ảnh minh họa cho dòng SKU này"
-                                          >
-                                            <Camera className={`h-4 w-4 ${isUploading ? "animate-pulse" : ""}`} />
-                                            <span className="text-[9px] font-medium mt-0.5">
-                                              {isUploading ? "Đang lưu..." : "Đổi ảnh"}
-                                            </span>
-                                            <input
-                                              type="file"
-                                              accept="image/*"
-                                              disabled={isUploading}
-                                              className="hidden"
-                                              onChange={(e) => {
-                                                const file = e.target.files?.[0];
-                                                if (file) {
-                                                  handleUploadGroupImage(g, file);
-                                                }
-                                                e.target.value = "";
-                                              }}
-                                            />
-                                          </label>
-                                        )}
-                                      </div>
+                                      <ProductImageCell
+                                        imageUrl={displayImg}
+                                        alt={g.name}
+                                        size="md"
+                                        canEdit={canEdit}
+                                        isBusy={isUploading}
+                                        onImageError={() => {
+                                          if (displayImg) {
+                                            setBrokenImages((prev) => ({ ...prev, [displayImg]: true }));
+                                          }
+                                        }}
+                                        onUploadFile={(file) => handleUploadGroupImage(g, file)}
+                                        onOpenView={() => {
+                                          if (displayImg) {
+                                            setImageEditorState({ group: g, imageUrl: displayImg, mode: "view" });
+                                          }
+                                        }}
+                                        onOpenEdit={() => {
+                                          if (displayImg) {
+                                            setImageEditorState({ group: g, imageUrl: displayImg, mode: "edit" });
+                                          }
+                                        }}
+                                        onDeleteImage={() => handleDeleteGroupImage(g, displayImg)}
+                                      />
                                     );
                                   })()}
 
@@ -3811,54 +3852,39 @@ export function ProductsClient({
                             >
                               <td className="px-4 py-3 font-medium text-slate-900 dark:text-white">
                                 <div className="flex items-center gap-3">
-                                  {/* Product Thumbnail */}
+                                  {/* Product Thumbnail with Zoom, Edit/Crop & Delete Actions */}
                                   {(() => {
-                                    const rawDisplayImg = groupImages[g.key] || g.imageUrl || g.variants.find((v) => v.imageUrl)?.imageUrl;
+                                    const rawDisplayImg =
+                                      g.key in groupImages
+                                        ? groupImages[g.key]
+                                        : g.imageUrl || g.variants.find((v) => v.imageUrl)?.imageUrl || null;
                                     const displayImg = rawDisplayImg && !brokenImages[rawDisplayImg] ? rawDisplayImg : null;
                                     const isUploading = uploadingGroupKey === g.key;
                                     return (
-                                      <div className="relative group/img shrink-0">
-                                        {displayImg ? (
-                                          <img
-                                            src={displayImg}
-                                            alt={g.name}
-                                            onError={() => setBrokenImages((prev) => ({ ...prev, [displayImg]: true }))}
-                                            className="w-[50px] h-[50px] rounded-xl object-cover border border-slate-200 dark:border-neutral-700 shadow-sm bg-white dark:bg-[#202024]"
-                                          />
-                                        ) : (
-                                          <div className="w-[50px] h-[50px] rounded-xl border border-dashed border-slate-300 dark:border-neutral-700 bg-slate-50 dark:bg-[#202024] flex flex-col items-center justify-center text-slate-400 dark:text-neutral-500 gap-0.5">
-                                            <ImageIcon className="h-4 w-4 text-slate-400 dark:text-neutral-500" />
-                                            <span className="text-[8px] font-bold uppercase">Ảnh</span>
-                                          </div>
-                                        )}
-                                        {canEdit && (
-                                          <label
-                                            onClick={(e) => e.stopPropagation()}
-                                            className={`absolute inset-0 bg-black/60 rounded-xl ${
-                                              isUploading ? "opacity-100" : "opacity-0 group-hover/img:opacity-100"
-                                            } transition-opacity flex flex-col items-center justify-center cursor-pointer text-white`}
-                                            title="Click để tải/thay ảnh minh họa cho dòng SKU này"
-                                          >
-                                            <Camera className={`h-3.5 w-3.5 ${isUploading ? "animate-pulse" : ""}`} />
-                                            <span className="text-[8px] font-medium mt-0.5">
-                                              {isUploading ? "Lưu..." : "Đổi ảnh"}
-                                            </span>
-                                            <input
-                                              type="file"
-                                              accept="image/*"
-                                              disabled={isUploading}
-                                              className="hidden"
-                                              onChange={(e) => {
-                                                const file = e.target.files?.[0];
-                                                if (file) {
-                                                  handleUploadGroupImage(g, file);
-                                                }
-                                                e.target.value = "";
-                                              }}
-                                            />
-                                          </label>
-                                        )}
-                                      </div>
+                                      <ProductImageCell
+                                        imageUrl={displayImg}
+                                        alt={g.name}
+                                        size="sm"
+                                        canEdit={canEdit}
+                                        isBusy={isUploading}
+                                        onImageError={() => {
+                                          if (displayImg) {
+                                            setBrokenImages((prev) => ({ ...prev, [displayImg]: true }));
+                                          }
+                                        }}
+                                        onUploadFile={(file) => handleUploadGroupImage(g, file)}
+                                        onOpenView={() => {
+                                          if (displayImg) {
+                                            setImageEditorState({ group: g, imageUrl: displayImg, mode: "view" });
+                                          }
+                                        }}
+                                        onOpenEdit={() => {
+                                          if (displayImg) {
+                                            setImageEditorState({ group: g, imageUrl: displayImg, mode: "edit" });
+                                          }
+                                        }}
+                                        onDeleteImage={() => handleDeleteGroupImage(g, displayImg)}
+                                      />
                                     );
                                   })()}
 
@@ -7788,6 +7814,25 @@ export function ProductsClient({
           }
         }}
       />
+
+      {/* Modal Phóng to Xem Ảnh & Chỉnh sửa / Cắt xén Ảnh Sản phẩm */}
+      {imageEditorState && (
+        <ProductImageEditorModal
+          isOpen={!!imageEditorState}
+          initialMode={imageEditorState.mode}
+          imageUrl={imageEditorState.imageUrl}
+          productTitle={
+            imageEditorState.group.colorName
+              ? `${imageEditorState.group.name} (${imageEditorState.group.tier1ShortLabel}: ${imageEditorState.group.colorName})`
+              : imageEditorState.group.name
+          }
+          canEdit={canEdit}
+          onClose={() => setImageEditorState(null)}
+          onSaveFile={async (file) => {
+            await handleUploadGroupImage(imageEditorState.group, file);
+          }}
+        />
+      )}
     </div>
   );
 }

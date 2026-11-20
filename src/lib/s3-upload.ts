@@ -23,12 +23,20 @@ export const s3Client = new S3Client({
 });
 
 export async function uploadToS3(
-  buffer: Buffer, 
-  filename: string, 
-  mimetype: string
+  buffer: Buffer,
+  filename: string,
+  mimetype: string,
+  options?: {
+    maxSize?: number;
+    fit?: "cover" | "inside";
+    quality?: number;
+  }
 ): Promise<string> {
   const bucketName = process.env.S3_BUCKET_NAME;
-  
+  const maxSize = options?.maxSize ?? 256;
+  const fit = options?.fit ?? "cover";
+  const quality = options?.quality ?? 80;
+
   // Optimize image with sharp if available
   let optimizedBuffer = buffer;
   let ext = "webp";
@@ -38,8 +46,9 @@ export async function uploadToS3(
     const sharpInstance = await getSharpInstance();
     if (sharpInstance) {
       optimizedBuffer = await sharpInstance(buffer)
-        .resize(256, 256, { fit: "cover", withoutEnlargement: true }) // Max 256x256, crop to square
-        .webp({ quality: 80 }) // Compress to WebP with 80% quality
+        .rotate() // Respect EXIF orientation
+        .resize(maxSize, maxSize, { fit, withoutEnlargement: true })
+        .webp({ quality })
         .toBuffer();
       ext = "webp";
       contentType = "image/webp";

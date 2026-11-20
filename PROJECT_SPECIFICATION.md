@@ -540,11 +540,15 @@
       * Trong các hộp thoại **Sửa cụm SKU (`editingGroup`)**, **Sửa biến thể (`editingVariant`)**, **Tạo đơn đặt xưởng PO** và **Ô tìm kiếm sản phẩm (`ProductSearchCombobox`)**, toàn bộ nhãn trường nhập liệu và badge đều tự động hiển thị đúng tên nhóm phân loại người dùng đã đặt (chỉ fallback về `"Màu sắc"` / `"Màu"` và `"Size"` đối với sản phẩm cũ không có `classificationAttributes`).
       * Khi cập nhật biến thể hoặc thêm biến thể mới trong cụm (`PUT /api/products/[id]` và `PUT /api/products/batch-update`), hệ thống tự động bảo toàn tên nhóm phân loại trong `classificationAttributes` và tính mã SKU động chuẩn xác.
   * Click vào dòng để mở rộng (Accordion) xem bảng chi tiết từng biến thể với mã SKU chính xác.
-  * **Tải và Lưu Vĩnh viễn Ảnh Minh họa Cụm Sản phẩm (`handleUploadGroupImage`)**:
-    * Trên từng dòng cụm sản phẩm ở cả **Tab Sản phẩm** và **Tab Tồn kho**, khi rê chuột vào ô ảnh đại diện và chọn **`Đổi ảnh`**, hệ thống:
-      1. Hiển thị ngay lập tức bản xem trước (optimistic preview) để giao diện phản hồi tức thì.
-      2. Tải ảnh lên endpoint `POST /api/upload/s3` để tự động nén và chuyển đổi sang định dạng **WebP (`256x256`, chất lượng 80%)** qua thư viện `sharp` và lưu trữ vào `/uploads/logos/...` (hoặc S3 Object Storage).
-      3. Tự động gọi `PUT /api/products/batch-update` để lưu trường `imageUrl` vào cơ sở dữ liệu cho toàn bộ các biến thể thuộc cụm sản phẩm đó (`categoryId`, `subcategoryId`, `itemCode`, `colorCode`), đảm bảo khi tải lại trang (`F5`) hình ảnh luôn hiển thị bền vững và đồng bộ giữa Tab Sản phẩm và Tab Tồn kho.
+  * **Quản lý, Phóng to Xem & Chỉnh sửa / Cắt xén Ảnh Cụm Sản phẩm (`ProductImageCell` & `ProductImageEditorModal`)**:
+    * Trên từng dòng cụm sản phẩm ở cả **Tab Sản phẩm** và **Tab Tồn kho**:
+      * **Khi đã có ảnh**:
+        1. Click vào phần ảnh sẽ mở **Trình xem phóng to (Lightbox Zoom 50%–400%)** cho phép cuộn chuột phóng to, kéo di chuyển ảnh và chuyển nhanh sang chế độ chỉnh sửa.
+        2. Khi rê chuột vào ô ảnh, thanh công cụ nổi tối giản theo phong cách ApexFlow (nền tối bán trong suốt có viền mờ) hiển thị **2 biểu tượng**:
+           * **Biểu tượng Chỉnh sửa / Cắt xén (`Crop`)**: Mở hộp thoại **Chỉnh sửa hình ảnh sản phẩm (`ProductImageEditorModal`)** hỗ trợ phóng to/thu nhỏ (`50%–300%` bằng nút `+`/`-`, thanh trượt hoặc cuộn chuột), kéo ảnh để căn chỉnh, kéo khung cắt xanh với lưới 1/3 và 8 nút co giãn (tỷ lệ `1:1 Vuông`, `Tự do`, `4:3`, `3:4`), **Xoay 90°**, **Lật ngang**, **Lật dọc**, **Hoàn tác / Làm lại (`Cmd/Ctrl+Z`, `Cmd/Ctrl+Shift+Z`, `Ctrl+Y`)**, **Đặt lại**, chọn ảnh khác từ máy, cùng khung **Xem trước trực tiếp** (cả bản lớn lẫn bản thu nhỏ hiển thị trên bảng). Khi đang ở chế độ chỉnh sửa, click khoảng trống bên ngoài không tự tắt bảng (chỉ đóng khi bấm Đóng / Lưu ảnh / X).
+           * **Biểu tượng Thùng rác (`Trash2`)**: Xóa ngay ảnh hiện tại của cụm sản phẩm (`PUT /api/products/batch-update` với `imageUrl: null`) để ô ảnh trở về trạng thái trống, giúp người dùng bấm chọn tải ảnh mới trực tiếp.
+      * **Khi chưa có ảnh (hoặc vừa bấm xóa)**: Rê chuột hiển thị nút **`Thêm ảnh`**, click để chọn ảnh mới từ thiết bị.
+      * **Tối ưu & Lưu trữ bền vững**: Ảnh sản phẩm khi tải lên `POST /api/upload/s3` với `purpose="product"` được tự động giữ nguyên tỷ lệ gốc (tối đa `1024×1024`, `fit: "inside"`, định dạng WebP chất lượng `88%` qua `sharp`) để giữ độ sắc nét khi phóng to và cắt xén, sau đó lưu vào `/uploads/logos/...` (hoặc S3 Object Storage) và cập nhật đồng bộ trường `imageUrl` cho toàn bộ biến thể trong cụm qua `PUT /api/products/batch-update`.
   * **Sửa / Xóa theo Cụm**: Cho phép chỉnh sửa hoặc xóa nhanh toàn bộ các biến thể của riêng cụm đó hoặc xóa toàn bộ dòng sản phẩm.
 
 ### 9.3. Tab 3: Tồn kho (Live Inventory & Sổ kho) - `?tab=inventory`
