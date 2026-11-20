@@ -47,7 +47,7 @@ export function ProductImageCell({
           e.stopPropagation();
           if (!isBusy) onOpenView();
         }}
-        className={`relative group/img shrink-0 ${boxSizeClass} rounded-xl overflow-hidden border border-slate-200 dark:border-neutral-700 shadow-sm bg-white dark:bg-[#202024] ring-0 hover:ring-2 hover:ring-indigo-500/70 transition-all cursor-zoom-in`}
+        className={`relative group/img shrink-0 ${boxSizeClass} rounded-lg overflow-hidden isolate border border-slate-200 dark:border-neutral-700 shadow-sm bg-white dark:bg-[#202024] ring-0 hover:ring-2 hover:ring-indigo-500/70 transition-all cursor-zoom-in`}
         title="Click để phóng to xem ảnh"
       >
         <img
@@ -61,7 +61,7 @@ export function ProductImageCell({
         {isBusy ? (
           <div
             onClick={(e) => e.stopPropagation()}
-            className="absolute inset-0 bg-slate-950/65 backdrop-blur-[1px] flex flex-col items-center justify-center text-white"
+            className="absolute inset-0 rounded-[7px] bg-slate-950/55 backdrop-blur-[1px] flex flex-col items-center justify-center text-white"
           >
             <Loader2 className="w-4 h-4 animate-spin text-indigo-300" />
           </div>
@@ -71,15 +71,15 @@ export function ProductImageCell({
             <div
               className={`absolute inset-x-0 top-0 ${
                 size === "md" ? "bottom-[24px]" : "bottom-[22px]"
-              } bg-gradient-to-b from-slate-950/35 to-transparent opacity-0 group-hover/img:opacity-100 transition-opacity duration-150 flex items-center justify-center pointer-events-none`}
+              } bg-gradient-to-b from-slate-950/25 to-transparent opacity-0 group-hover/img:opacity-100 transition-opacity duration-150 flex items-center justify-center pointer-events-none`}
             >
-              <ZoomIn className="w-3.5 h-3.5 text-white drop-shadow" />
+              <ZoomIn className="w-3.5 h-3.5 text-white drop-shadow-[0_1px_2px_rgba(0,0,0,0.6)]" />
             </div>
 
-            {/* Bottom sleek ApexFlow-styled action dock: Edit/Crop & Trash */}
+            {/* Bottom sleek ApexFlow-styled 50% translucent action dock: Edit/Crop & Trash */}
             <div
               onClick={(e) => e.stopPropagation()}
-              className={`absolute inset-x-0 bottom-0 ${actionBarHeight} bg-slate-900/85 dark:bg-black/85 backdrop-blur-sm border-t border-white/15 flex items-center divide-x divide-white/15 opacity-0 translate-y-0.5 group-hover/img:opacity-100 group-hover/img:translate-y-0 transition-all duration-150`}
+              className={`absolute inset-x-0 bottom-0 ${actionBarHeight} rounded-b-[7px] overflow-hidden bg-slate-900/50 dark:bg-black/50 backdrop-blur-[2px] border-t border-white/20 flex items-center divide-x divide-white/20 opacity-0 group-hover/img:opacity-100 transition-opacity duration-150`}
             >
               <button
                 type="button"
@@ -87,11 +87,11 @@ export function ProductImageCell({
                   e.stopPropagation();
                   onOpenEdit();
                 }}
-                className="flex-1 h-full flex items-center justify-center text-slate-100 hover:bg-indigo-600/90 hover:text-white transition-colors cursor-pointer"
+                className="flex-1 h-full rounded-bl-[7px] flex items-center justify-center text-white hover:bg-indigo-600/75 transition-colors cursor-pointer"
                 title="Chỉnh sửa, phóng to & cắt xén ảnh"
                 aria-label="Chỉnh sửa ảnh sản phẩm"
               >
-                <Crop className={actionIconClass} />
+                <Crop className={`${actionIconClass} drop-shadow-[0_1px_2px_rgba(0,0,0,0.65)]`} />
               </button>
               <button
                 type="button"
@@ -99,17 +99,17 @@ export function ProductImageCell({
                   e.stopPropagation();
                   onDeleteImage();
                 }}
-                className="flex-1 h-full flex items-center justify-center text-slate-100 hover:bg-rose-600/90 hover:text-white transition-colors cursor-pointer"
+                className="flex-1 h-full rounded-br-[7px] flex items-center justify-center text-white hover:bg-rose-600/75 transition-colors cursor-pointer"
                 title="Xóa ảnh để thêm ảnh khác"
                 aria-label="Xóa ảnh sản phẩm"
               >
-                <Trash2 className={actionIconClass} />
+                <Trash2 className={`${actionIconClass} drop-shadow-[0_1px_2px_rgba(0,0,0,0.65)]`} />
               </button>
             </div>
           </>
         ) : (
           /* Read-only viewer hover zoom overlay */
-          <div className="absolute inset-0 bg-slate-950/40 opacity-0 group-hover/img:opacity-100 transition-opacity duration-150 flex items-center justify-center pointer-events-none">
+          <div className="absolute inset-0 rounded-[7px] bg-slate-950/35 opacity-0 group-hover/img:opacity-100 transition-opacity duration-150 flex items-center justify-center pointer-events-none">
             <ZoomIn className="w-4 h-4 text-white drop-shadow" />
           </div>
         )}
@@ -121,7 +121,7 @@ export function ProductImageCell({
   return (
     <div className={`relative group/img shrink-0 ${boxSizeClass}`}>
       <div
-        className={`w-full h-full rounded-xl border border-dashed border-slate-300 dark:border-neutral-700 bg-slate-50 dark:bg-[#202024] flex flex-col items-center justify-center text-slate-400 dark:text-neutral-500 gap-0.5 transition-colors ${
+        className={`w-full h-full rounded-lg border border-dashed border-slate-300 dark:border-neutral-700 bg-slate-50 dark:bg-[#202024] flex flex-col items-center justify-center text-slate-400 dark:text-neutral-500 gap-0.5 transition-colors ${
           canEdit
             ? "group-hover/img:border-indigo-400 dark:group-hover/img:border-indigo-500 group-hover/img:bg-indigo-50/50 dark:group-hover/img:bg-indigo-950/30"
             : ""
@@ -136,10 +136,10 @@ export function ProductImageCell({
       {canEdit && (
         <label
           onClick={(e) => e.stopPropagation()}
-          className={`absolute inset-0 rounded-xl flex flex-col items-center justify-center cursor-pointer text-white transition-opacity duration-150 ${
+          className={`absolute inset-0 rounded-lg flex flex-col items-center justify-center cursor-pointer text-white transition-opacity duration-150 ${
             isBusy
-              ? "opacity-100 bg-slate-950/70"
-              : "opacity-0 group-hover/img:opacity-100 bg-indigo-600/90 dark:bg-indigo-600/90"
+              ? "opacity-100 bg-slate-950/60"
+              : "opacity-0 group-hover/img:opacity-100 bg-indigo-600/85 dark:bg-indigo-600/85"
           }`}
           title="Click để thêm ảnh sản phẩm"
         >
