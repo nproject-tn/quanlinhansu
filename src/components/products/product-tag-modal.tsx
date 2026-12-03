@@ -4,8 +4,18 @@ import React, { useEffect, useState } from "react";
 import { createPortal } from "react-dom";
 import QRCode from "qrcode";
 import { Button } from "@/components/ui/button";
-import { Printer, X, Tag, SlidersHorizontal, RotateCcw, Check } from "lucide-react";
+import { Printer, X, Tag, SlidersHorizontal, RotateCcw, Check, Layers } from "lucide-react";
 import { formatThousandDots, parseThousandNumber } from "@/lib/utils";
+import { getCountryIsoCode } from "@/lib/sku-engine";
+
+export type ProductTagBatchOption = {
+  id: string;
+  code: string;
+  batchCode: string;
+  manufacturerName: string;
+  country?: string | null;
+  orderDate: string;
+};
 
 type ProductTagProps = {
   product: {
@@ -27,6 +37,7 @@ type ProductTagProps = {
     subcategory?: { name: string };
     manufacturer?: { name: string; code: string; country?: string | null } | null;
   } | null;
+  batches?: ProductTagBatchOption[];
   isOpen: boolean;
   onClose: () => void;
   onPrinted?: (productId: string) => void;
@@ -38,6 +49,7 @@ export type TagConfig = {
   showQr: boolean;
   showBarcode: boolean;
   showSku: boolean;
+  showPoCode: boolean;
   showName: boolean;
   showColor: boolean;
   showSize: boolean;
@@ -54,6 +66,7 @@ const DEFAULT_TAG_CONFIG: TagConfig = {
   showQr: true,
   showBarcode: true,
   showSku: true,
+  showPoCode: true,
   showName: true,
   showColor: true,
   showSize: true,
@@ -170,15 +183,32 @@ function formatMadeIn(country?: string | null) {
   return `MADE IN ${normalized}`;
 }
 
-export function ProductTagPrintModal({ product, isOpen, onClose, onPrinted }: ProductTagProps) {
+export function ProductTagPrintModal({ product, batches = [], isOpen, onClose, onPrinted }: ProductTagProps) {
   const [qrUrl, setQrUrl] = useState<string>("");
   const [quantity, setQuantity] = useState<number>(1);
   const [quantityStr, setQuantityStr] = useState<string>("1");
   const [mounted, setMounted] = useState(false);
 
+  // Selected Batch / PO for Origin & PO tracking on the hangtag (Adidas 3-code standard: SKU + Barcode + PO/Batch)
+  const [selectedBatchId, setSelectedBatchId] = useState<string>("");
+  const [manualPoCode, setManualPoCode] = useState<string>("");
+
   // Tag Customization State
   const [config, setConfig] = useState<TagConfig>(DEFAULT_TAG_CONFIG);
   const [showCustomizer, setShowCustomizer] = useState(false);
+
+  const firstBatchId = batches[0]?.id || "";
+  useEffect(() => {
+    if (isOpen && product) {
+      if (firstBatchId) {
+        setSelectedBatchId(firstBatchId);
+        setManualPoCode("");
+      } else {
+        setSelectedBatchId("MANUAL");
+        setManualPoCode("");
+      }
+    }
+  }, [isOpen, product?.id, firstBatchId]);
 
   useEffect(() => {
     setMounted(true);
@@ -240,7 +270,23 @@ export function ProductTagPrintModal({ product, isOpen, onClose, onPrinted }: Pr
     }, 100);
   };
 
-  const madeInText = formatMadeIn(product.manufacturer?.country);
+  const activeBatch =
+    selectedBatchId && selectedBatchId !== "MANUAL"
+      ? batches.find((b) => b.id === selectedBatchId) || null
+      : null;
+
+  const fallbackOriginPo = product.manufacturer?.code
+    ? `${getCountryIsoCode(product.manufacturer.country)}-${product.manufacturer.code.padStart(3, "0")}-01`
+    : "";
+
+  const displayPoCode =
+    selectedBatchId === "MANUAL"
+      ? manualPoCode.trim().toUpperCase() || fallbackOriginPo
+      : activeBatch
+      ? (activeBatch.batchCode || activeBatch.code || "").trim().toUpperCase()
+      : manualPoCode.trim().toUpperCase() || fallbackOriginPo;
+
+  const madeInText = formatMadeIn(activeBatch?.country || product.manufacturer?.country);
 
   // Compute Brand Name & Brand Code Display Text
   const effectiveBrandName = (product.brandName || "").trim();
@@ -316,12 +362,23 @@ export function ProductTagPrintModal({ product, isOpen, onClose, onPrinted }: Pr
           </div>
         )}
 
-        {/* MIDDLE PRODUCT DETAILS (Smaller refined font sizes) */}
-        {(config.showSku || config.showName || config.showColor) && (
+        {/* MIDDLE PRODUCT DETAILS (3-Code Standard: 1. SKU + 2. Fixed Barcode + 3. PO/Batch) */}
+        {(config.showSku || config.showPoCode || config.showName || config.showColor) && (
           <div className="my-0.5 space-y-[1px] text-slate-900">
-            {config.showSku && (
-              <div className="text-[10.5px] font-bold tracking-tight leading-none text-slate-900">
-                {product.sku}
+            {(config.showSku || (config.showPoCode && displayPoCode)) && (
+              <div className="flex items-baseline justify-between gap-1">
+                {config.showSku ? (
+                  <div className="text-[10.5px] font-bold font-mono tracking-tight leading-none text-slate-900 shrink-0">
+                    {product.sku}
+                  </div>
+                ) : (
+                  <span />
+                )}
+                {config.showPoCode && displayPoCode && (
+                  <div className="text-[6.5px] font-mono font-bold tracking-tight leading-none text-slate-700 truncate">
+                    PO: {displayPoCode}
+                  </div>
+                )}
               </div>
             )}
             {config.showName && (
@@ -381,6 +438,7 @@ export function ProductTagPrintModal({ product, isOpen, onClose, onPrinted }: Pr
     { key: "showQr", label: "Mã QR Code" },
     { key: "showBarcode", label: "Mã vạch EAN-8" },
     { key: "showSku", label: "Mã SKU sản phẩm" },
+    { key: "showPoCode", label: "Mã Lô / PO (Xuất xứ)" },
     { key: "showName", label: "Tên sản phẩm" },
     { key: "showColor", label: "Màu sắc" },
     { key: "showSize", label: "Kích thước (Size)" },
@@ -406,7 +464,9 @@ export function ProductTagPrintModal({ product, isOpen, onClose, onPrinted }: Pr
                 <h3 className="text-base font-bold text-neutral-900 dark:text-white">
                   Tem in sản phẩm ({config.widthCm} x {config.heightCm} cm)
                 </h3>
-                <p className="text-xs text-neutral-500 dark:text-neutral-400">Tự do chỉnh sửa kích thước & trường hiển thị</p>
+                <p className="text-xs text-neutral-500 dark:text-neutral-400">
+                  Chuẩn 3 mã: SKU ({product.sku}) • Barcode ({product.barcode}) • {displayPoCode ? `PO (${displayPoCode})` : "Mã Lô/PO"}
+                </p>
               </div>
             </div>
 
@@ -537,6 +597,55 @@ export function ProductTagPrintModal({ product, isOpen, onClose, onPrinted }: Pr
               </div>
             </div>
           )}
+
+          {/* Origin Batch / PO Selector (Code #3 on Retail Tag) */}
+          <div className="bg-slate-50 dark:bg-[#202024] p-3 rounded-xl border border-slate-200 dark:border-neutral-700 text-xs space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <label className="font-bold text-slate-700 dark:text-neutral-200 flex items-center gap-1.5">
+                <Layers className="h-3.5 w-3.5 text-indigo-600 dark:text-indigo-400" />
+                Mã Lô / PO (Xuất xứ in trên tem):
+              </label>
+              {displayPoCode && (
+                <span className="font-mono font-bold text-[11px] px-2 py-0.5 rounded-md bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800/60">
+                  PO: {displayPoCode}
+                </span>
+              )}
+            </div>
+
+            {batches.length > 0 ? (
+              <div className="space-y-2">
+                <select
+                  value={selectedBatchId}
+                  onChange={(e) => setSelectedBatchId(e.target.value)}
+                  className="w-full h-8 px-2.5 rounded-lg border border-slate-200 dark:border-neutral-600 bg-white dark:bg-[#18181B] text-slate-800 dark:text-white text-xs font-medium focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                >
+                  {batches.map((b) => (
+                    <option key={b.id} value={b.id}>
+                      {b.batchCode} ({b.code}) — {b.manufacturerName}{b.country ? ` • ${b.country}` : ""} • OD: {b.orderDate}
+                    </option>
+                  ))}
+                  <option value="MANUAL">-- Tự nhập mã PO / Lô thủ công --</option>
+                </select>
+                {selectedBatchId === "MANUAL" && (
+                  <input
+                    type="text"
+                    value={manualPoCode}
+                    onChange={(e) => setManualPoCode(e.target.value.toUpperCase())}
+                    placeholder={fallbackOriginPo ? `Mặc định: ${fallbackOriginPo} (VD: CN-893-01)` : "Nhập mã Lô / PO (VD: CN-893-01)..."}
+                    className="w-full h-8 px-2.5 rounded-lg border border-slate-200 dark:border-neutral-600 bg-white dark:bg-[#18181B] text-slate-900 dark:text-white font-mono text-xs focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                  />
+                )}
+              </div>
+            ) : (
+              <input
+                type="text"
+                value={manualPoCode}
+                onChange={(e) => setManualPoCode(e.target.value.toUpperCase())}
+                placeholder={fallbackOriginPo ? `Mặc định: ${fallbackOriginPo} (hoặc nhập mã PO/Lô...)` : "Nhập mã Lô / PO (VD: CN-893-01)..."}
+                className="w-full h-8 px-2.5 rounded-lg border border-slate-200 dark:border-neutral-600 bg-white dark:bg-[#18181B] text-slate-900 dark:text-white font-mono text-xs focus:outline-none focus:ring-2 focus:ring-indigo-500"
+              />
+            )}
+          </div>
 
           {/* Number of Labels */}
           <div className="flex items-center justify-between bg-slate-50 dark:bg-[#202024] p-3 rounded-xl border border-slate-200 dark:border-neutral-700 text-xs">

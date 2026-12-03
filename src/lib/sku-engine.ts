@@ -29,7 +29,7 @@ export function calculateEan8Checksum(sevenDigits: string): number {
 
 /**
  * Generates an 8-digit EAN-8 Barcode.
- * @param manufacturerCode 3-digit manufacturer prefix (e.g., "893")
+ * @param manufacturerCode 3-digit prefix (e.g., "893" for legacy or "200" for internal retail)
  * @param productCode 4-digit product code (e.g., "0012")
  */
 export function generateEan8Barcode(manufacturerCode: string, productCode: string): string {
@@ -38,6 +38,227 @@ export function generateEan8Barcode(manufacturerCode: string, productCode: strin
   const sevenDigits = `${mCode}${pCode}`;
   const checkDigit = calculateEan8Checksum(sevenDigits);
   return `${sevenDigits}${checkDigit}`;
+}
+
+/**
+ * Generates a fixed, permanent 8-digit internal retail EAN-8 Barcode (GS1 in-store prefix "2").
+ * Format: [2][6 unique digits][1 EAN-8 check digit] (e.g., "20481925").
+ * Completely decoupled from Manufacturer / Origin so changing suppliers NEVER invalidates retail barcodes!
+ * Capacity: 1,000,000 unique retail barcodes per company.
+ */
+export function generateFixedRetailBarcode(existingBarcodes: Iterable<string> = []): string {
+  const used = new Set<string>();
+  for (const b of existingBarcodes) {
+    if (b) used.add(b.trim());
+  }
+
+  // Try random 6-digit body under GS1 internal retail prefix "2"
+  for (let attempt = 0; attempt < 5000; attempt++) {
+    const body = String(Math.floor(Math.random() * 1000000)).padStart(6, "0");
+    const sevenDigits = `2${body}`;
+    const candidate = `${sevenDigits}${calculateEan8Checksum(sevenDigits)}`;
+    if (!used.has(candidate)) {
+      return candidate;
+    }
+  }
+
+  // Deterministic sequential fallback if random collides
+  for (let n = 1; n <= 999999; n++) {
+    const sevenDigits = `2${String(n).padStart(6, "0")}`;
+    const candidate = `${sevenDigits}${calculateEan8Checksum(sevenDigits)}`;
+    if (!used.has(candidate)) {
+      return candidate;
+    }
+  }
+
+  const fallback = `2${String(Date.now() % 1000000).padStart(6, "0")}`;
+  return `${fallback}${calculateEan8Checksum(fallback)}`;
+}
+
+// 24 crisp uppercase letters (excludes I and O to prevent confusion with 1 and 0)
+// Capacity: 24 * 24 * 10,000 = 5,760,000 unique 6-character SKUs!
+const ADIDAS_SKU_LETTERS = "ABCDEFGHJKLMNPQRSTUVWXYZ";
+
+/**
+ * Checks whether a SKU string follows the modern 6-character Adidas-style format: [2 Letters][4 Digits] (e.g. "KG2927").
+ */
+export function isAdidasStyleSku(sku?: string | null): boolean {
+  if (!sku) return false;
+  return /^[A-Z]{2}\d{4}$/.test(sku.trim().toUpperCase());
+}
+
+/**
+ * Generates `count` unique 6-character Adidas-style SKUs: [2 Letters][4 Digits] (e.g., "KG2927", "KG2928").
+ * - No variant suffix: every variant gets a crisp, clean 6-char SKU.
+ * - Independent of Category, Material, Manufacturer, or Origin.
+ * - Variants created together share a contiguous random block when possible (e.g., KG2927, KG2928...).
+ */
+export function generateAdidasSkus(
+  count: number,
+  existingSkus: Iterable<string> = [],
+  preferredPrefix?: string
+): string[] {
+  const safeCount = Math.max(1, count);
+  const used = new Set<string>();
+  for (const s of existingSkus) {
+    if (s) used.add(s.trim().toUpperCase());
+  }
+
+  const pickRandomPrefix = () => {
+    const l1 = ADIDAS_SKU_LETTERS.charAt(Math.floor(Math.random() * ADIDAS_SKU_LETTERS.length));
+    const l2 = ADIDAS_SKU_LETTERS.charAt(Math.floor(Math.random() * ADIDAS_SKU_LETTERS.length));
+    return `${l1}${l2}`;
+  };
+
+  const cleanPreferred =
+    preferredPrefix && /^[A-Z]{2}$/i.test(preferredPrefix.trim())
+      ? preferredPrefix.trim().toUpperCase()
+      : null;
+
+  // Try to find a clean contiguous block of `safeCount` numbers under one 2-letter prefix
+  for (let attempt = 0; attempt < 250; attempt++) {
+    const prefix = attempt === 0 && cleanPreferred ? cleanPreferred : pickRandomPrefix();
+    const maxStart = Math.max(1000, 9999 - safeCount);
+    const startNum = 1000 + Math.floor(Math.random() * (maxStart - 1000 + 1));
+
+    const candidates: string[] = [];
+    let collision = false;
+    for (let i = 0; i < safeCount; i++) {
+      const code = `${prefix}${String(startNum + i).padStart(4, "0")}`;
+      if (used.has(code)) {
+        collision = true;
+        break;
+      }
+      candidates.push(code);
+    }
+
+    if (!collision) {
+      return candidates;
+    }
+  }
+
+  // Non-contiguous guaranteed-unique fallback
+  const results: string[] = [];
+  let guard = 0;
+  while (results.length < safeCount && guard < safeCount * 500) {
+    guard++;
+    const prefix = cleanPreferred && guard <= 50 ? cleanPreferred : pickRandomPrefix();
+    const num = String(Math.floor(Math.random() * 10000)).padStart(4, "0");
+    const code = `${prefix}${num}`;
+    if (!used.has(code)) {
+      used.add(code);
+      results.push(code);
+    }
+  }
+
+  return results;
+}
+
+/**
+ * Generates a single unique 6-character Adidas-style SKU ([2 Letters][4 Digits]).
+ */
+export function generateAdidasSku(existingSkus: Iterable<string> = [], preferredPrefix?: string): string {
+  return generateAdidasSkus(1, existingSkus, preferredPrefix)[0];
+}
+
+/**
+ * Formats how a product cluster's SKU is displayed on parent rows in Products & Inventory tables.
+ * - Modern 6-char Adidas SKUs: displays "KG2927" (1 variant) or "KG2927 – KG2928" (multiple variants), NO "xx".
+ * - Legacy 8+ char SKUs sharing a 6-char prefix: preserves backward-compatible "BR0112xx".
+ */
+export function formatClusterSkuDisplay(variants: Array<{ sku?: string | null }>, fallbackBaseSku?: string): string {
+  const skus = variants
+    .map((v) => (v.sku || "").trim().toUpperCase())
+    .filter(Boolean);
+
+  if (skus.length === 0) {
+    return fallbackBaseSku || "";
+  }
+
+  const allAdidas6 = skus.every((s) => isAdidasStyleSku(s));
+  if (allAdidas6) {
+    if (skus.length === 1) return skus[0];
+    const sorted = [...skus].sort();
+    return `${sorted[0]} – ${sorted[sorted.length - 1]}`;
+  }
+
+  // Legacy format display
+  if (skus.length === 1) return skus[0];
+  const prefix6 = skus[0].slice(0, 6);
+  const allSharePrefix6 = skus[0].length >= 8 && skus.every((s) => s.startsWith(prefix6));
+  if (allSharePrefix6) {
+    return `${prefix6}xx`;
+  }
+  const sorted = [...skus].sort();
+  return `${sorted[0]} – ${sorted[sorted.length - 1]}`;
+}
+
+/**
+ * Converts a country name into a 2-letter ISO Country Code for Origin Batch Tracking.
+ * Examples: "Việt Nam" -> "VN", "Trung Quốc" -> "CN", "Nhật Bản" -> "JP", "Hàn Quốc" -> "KR", "Thái Lan" -> "TH".
+ */
+export function getCountryIsoCode(country?: string | null): string {
+  if (!country || !country.trim()) return "VN";
+  const norm = country
+    .trim()
+    .toLowerCase()
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .replace(/đ/g, "d");
+
+  if (norm === "vn" || norm.includes("viet nam") || norm.includes("vietnam")) return "VN";
+  if (norm === "cn" || norm.includes("trung quoc") || norm.includes("china") || norm.includes("prc")) return "CN";
+  if (norm === "jp" || norm.includes("nhat ban") || norm.includes("japan")) return "JP";
+  if (norm === "kr" || norm.includes("han quoc") || norm.includes("korea")) return "KR";
+  if (norm === "th" || norm.includes("thai lan") || norm.includes("thailand")) return "TH";
+  if (norm === "us" || norm === "usa" || norm.includes("hoa ky") || norm.includes("my") || norm.includes("united states")) return "US";
+  if (norm === "tw" || norm.includes("dai loan") || norm.includes("taiwan")) return "TW";
+  if (norm === "hk" || norm.includes("hong kong") || norm.includes("hongkong")) return "HK";
+  if (norm === "de" || norm.includes("duc") || norm.includes("germany")) return "DE";
+  if (norm === "uk" || norm === "gb" || norm.includes("vuong quoc anh") || norm === "anh" || norm.includes("england")) return "UK";
+  if (norm === "fr" || norm.includes("phap") || norm.includes("france")) return "FR";
+  if (norm === "it" || norm === "y" || norm.includes("italy") || norm.includes("italia")) return "IT";
+  if (norm === "id" || norm.includes("indonesia")) return "ID";
+  if (norm === "my" || norm.includes("malaysia")) return "MY";
+  if (norm === "sg" || norm.includes("singapore")) return "SG";
+  if (norm === "kh" || norm.includes("campuchia") || norm.includes("cambodia")) return "KH";
+  if (norm === "in" || norm.includes("an do") || norm.includes("india")) return "IN";
+  if (norm === "bd" || norm.includes("bangladesh")) return "BD";
+  if (norm === "au" || norm.includes("uc") || norm.includes("australia")) return "AU";
+
+  const lettersOnly = norm.replace(/[^a-z]/g, "").toUpperCase();
+  if (lettersOnly.length >= 2) return lettersOnly.slice(0, 2);
+  return "VN";
+}
+
+/**
+ * Generates an Origin & Manufacturer Batch Code: [CountryISO]-[MfrCode]-[BatchSeq]
+ * Example: "CN-893-01", "CN-893-02", "VN-412-01"
+ */
+export function generateOriginBatchCode(
+  country?: string | null,
+  manufacturerCode?: string | null,
+  existingBatchCodes: Iterable<string> = []
+): string {
+  const countryCode = getCountryIsoCode(country);
+  const mfrCode = (manufacturerCode || "000").replace(/[^A-Z0-9]/gi, "").toUpperCase().padStart(3, "0").slice(-3);
+  const prefix = `${countryCode}-${mfrCode}-`;
+
+  let maxSeq = 0;
+  for (const raw of existingBatchCodes) {
+    if (!raw) continue;
+    const clean = raw.trim().toUpperCase();
+    if (clean.startsWith(prefix)) {
+      const rest = clean.slice(prefix.length).replace(/-F$/i, "");
+      const parsed = parseInt(rest, 10);
+      if (!isNaN(parsed) && parsed > maxSeq) {
+        maxSeq = parsed;
+      }
+    }
+  }
+
+  const nextSeq = String(maxSeq + 1).padStart(2, "0");
+  return `${prefix}${nextSeq}`;
 }
 
 /**

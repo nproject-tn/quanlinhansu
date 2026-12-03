@@ -2,8 +2,6 @@ import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { requireAuth } from "@/lib/api-auth";
 import {
-  generateEan8Barcode,
-  generateSku,
   getColorCode,
   getSizeCode,
   indexToLetter,
@@ -200,24 +198,32 @@ export async function POST(request: Request) {
     }
 
     // 4. Parse Variants from Dynamic Classification Groups OR Legacy Colors/Sizes
-    const { classificationGroups } = body as {
+    const { classificationGroups, previewSkus } = body as {
       classificationGroups?: Array<{
         id?: string;
         name: string;
         options: string[];
       }>;
+      previewSkus?: Record<string, string>;
     };
 
-    // Fetch all existing SKUs to calculate unique itemCode and avoid collision
+    // Fetch all existing SKUs & Barcodes to guarantee 100% uniqueness (Adidas 6-char SKU + Fixed Retail EAN-8 Barcode)
     const existingProducts = await prisma.product.findMany({
       where: { companyId },
-      select: { sku: true },
+      select: { sku: true, barcode: true },
     });
-    const existingSkus = existingProducts.map((p) => p.sku).filter(Boolean);
-    const { getUniqueItemCode, generateDynamicSku, getClassificationOptionCode, generateBrandCode } = await import("@/lib/sku-engine");
-    const itemCode = getUniqueItemCode(existingSkus, category.codeLetter, subcategory.codeLetter);
+    const usedSkus = new Set(existingProducts.map((p) => p.sku.trim().toUpperCase()).filter(Boolean));
+    const usedBarcodes = new Set(existingProducts.map((p) => p.barcode.trim()).filter(Boolean));
 
-    let currentTotalCount = await prisma.product.count({ where: { companyId } });
+    const {
+      generateAdidasSkus,
+      generateAdidasSku,
+      generateFixedRetailBarcode,
+      isAdidasStyleSku,
+      getClassificationOptionCode,
+      generateBrandCode,
+    } = await import("@/lib/sku-engine");
+
     const createdProducts = [];
     const bObj = generateBrandCode(brandName);
 
@@ -235,7 +241,7 @@ export async function POST(request: Request) {
       : null;
 
     if (validGroups && validGroups.length > 0) {
-      // DYNAMIC TIERS GENERATION (1 to 3 groups)
+      // DYNAMIC TIERS GENERATION (1 to 3 groups) - Every variant gets a pure 6-char Adidas SKU & Fixed Retail Barcode
       type VariantCombo = {
         tierAttrs: Array<{ groupName: string; optionName: string; code: string }>;
         tierCodes: string[];
@@ -304,12 +310,33 @@ export async function POST(request: Request) {
         });
       }
 
-      for (const combo of combos) {
-        currentTotalCount++;
-        const productCode = String(currentTotalCount).padStart(4, "0");
-        const sku = generateDynamicSku(category.codeLetter, subcategory.codeLetter, itemCode, combo.tierCodes);
-        existingSkus.push(sku);
-        const barcode = generateEan8Barcode(manufacturerCode, productCode);
+      // Generate a contiguous random 6-char Adidas SKU block for this product line (honoring valid non-colliding previewSkus)
+      const fallbackBlock = generateAdidasSkus(combos.length, usedSkus);
+      const assignedSkus: string[] = combos.map((combo, idx) => {
+        const comboKey = combo.tierAttrs.map((a) => a.optionName).join(" • ");
+        const candidatePreview = previewSkus?.[comboKey]?.trim().toUpperCase();
+        if (candidatePreview && isAdidasStyleSku(candidatePreview) && !usedSkus.has(candidatePreview)) {
+          usedSkus.add(candidatePreview);
+          return candidatePreview;
+        }
+        const fb = fallbackBlock[idx];
+        if (fb && !usedSkus.has(fb)) {
+          usedSkus.add(fb);
+          return fb;
+        }
+        const fresh = generateAdidasSku(usedSkus);
+        usedSkus.add(fresh);
+        return fresh;
+      });
+
+      // Use the first generated 6-char SKU as the permanent unique itemCode for grouping this product line
+      const itemCode = assignedSkus[0];
+
+      for (let idx = 0; idx < combos.length; idx++) {
+        const combo = combos[idx];
+        const sku = assignedSkus[idx];
+        const barcode = generateFixedRetailBarcode(usedBarcodes);
+        usedBarcodes.add(barcode);
 
         const comboKey = combo.tierAttrs.map((a) => a.optionName).join(" • ");
         const vPrice =
@@ -379,11 +406,16 @@ export async function POST(request: Request) {
         createdProducts.push(product);
       }
     } else if (validGroups && validGroups.length === 0) {
-      // 0 GROUPS: SINGLE ITEM (4 CHARACTERS SKU)
-      currentTotalCount++;
-      const productCode = String(currentTotalCount).padStart(4, "0");
-      const sku = generateDynamicSku(category.codeLetter, subcategory.codeLetter, itemCode, []);
-      const barcode = generateEan8Barcode(manufacturerCode, productCode);
+      // 0 GROUPS: SINGLE ITEM (6-CHARACTER ADIDAS SKU + FIXED RETAIL BARCODE)
+      const singlePreview = previewSkus?.["__SINGLE__"]?.trim().toUpperCase();
+      const sku =
+        singlePreview && isAdidasStyleSku(singlePreview) && !usedSkus.has(singlePreview)
+          ? singlePreview
+          : generateAdidasSku(usedSkus);
+      usedSkus.add(sku);
+      const itemCode = sku;
+      const barcode = generateFixedRetailBarcode(usedBarcodes);
+      usedBarcodes.add(barcode);
 
       const product = await prisma.product.create({
         data: {
@@ -426,21 +458,25 @@ export async function POST(request: Request) {
       });
       createdProducts.push(product);
     } else {
-      // LEGACY FALLBACK (rawColors & rawSizes)
+      // LEGACY FALLBACK (rawColors & rawSizes) -> Still uses 6-char Adidas SKU & Fixed Retail Barcode
       const rawColors = (colorName || "").split(",").map((c: string) => c.trim()).filter(Boolean);
       const rawSizes = (sizeName || "").split(",").map((s: string) => s.trim()).filter(Boolean);
       const colors = rawColors.length > 0 ? rawColors : [""];
       const sizes = rawSizes.length > 0 ? rawSizes : [""];
 
+      const totalLegacy = colors.length * sizes.length;
+      const skuBlock = generateAdidasSkus(totalLegacy, usedSkus);
+      const itemCode = skuBlock[0];
+      let blockIdx = 0;
+
       for (const cName of colors) {
         for (const sName of sizes) {
-          currentTotalCount++;
-          const productCode = String(currentTotalCount).padStart(4, "0");
           const colorCode = getColorCode(cName);
           const sizeCode = getSizeCode(sName);
-          const sku = generateSku(category.codeLetter, subcategory.codeLetter, itemCode, colorCode, sizeCode);
-          existingSkus.push(sku);
-          const barcode = generateEan8Barcode(manufacturerCode, productCode);
+          const sku = skuBlock[blockIdx++] || generateAdidasSku(usedSkus);
+          usedSkus.add(sku);
+          const barcode = generateFixedRetailBarcode(usedBarcodes);
+          usedBarcodes.add(barcode);
 
           const product = await prisma.product.create({
             data: {

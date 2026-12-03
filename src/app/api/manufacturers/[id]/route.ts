@@ -43,33 +43,12 @@ export async function PUT(
       },
     });
 
-    let updatedBarcodesCount = 0;
-    if (isCodeChanged) {
-      const { generateEan8Barcode } = await import("@/lib/sku-engine");
-      const linkedProducts = await prisma.product.findMany({
-        where: { companyId, manufacturerId: id },
-      });
-
-      for (const prod of linkedProducts) {
-        // Extract original 4-digit product code from barcode (digits 4 to 7)
-        const pCode = prod.barcode.length >= 7 ? prod.barcode.slice(3, 7) : "0001";
-        const newBarcode = generateEan8Barcode(finalCode, pCode);
-
-        await prisma.product.update({
-          where: { id: prod.id },
-          data: {
-            barcode: newBarcode,
-            barcodeNeedsReprint: true,
-          },
-        });
-        updatedBarcodesCount++;
-      }
-    }
-
+    // Retail barcodes are fixed per product variant and decoupled from manufacturer code.
+    // Manufacturer code & country are tracked on Batch / Origin Codes ([Country]-[MfrCode]-[Seq]).
     return NextResponse.json({
       ...updated,
       isCodeChanged,
-      updatedBarcodesCount,
+      updatedBarcodesCount: 0,
     });
   } catch (err: any) {
     if (err.code === "P2002") {

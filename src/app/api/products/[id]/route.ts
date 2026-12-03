@@ -50,7 +50,7 @@ export async function PUT(request: Request, { params }: Params) {
       generateSku,
       generateDynamicSku,
       getClassificationOptionCode,
-      generateEan8Barcode,
+      isAdidasStyleSku,
     } = await import("@/lib/sku-engine");
 
     const newColorName = colorName !== undefined ? (colorName ? colorName.trim() : null) : existing.colorName;
@@ -102,8 +102,9 @@ export async function PUT(request: Request, { params }: Params) {
 
     let newSku = existing.sku;
     if (body.sku && typeof body.sku === "string" && body.sku.trim()) {
-      newSku = body.sku.trim();
-    } else if (newColorName !== existing.colorName || newSizeName !== existing.sizeName) {
+      newSku = body.sku.trim().toUpperCase();
+    } else if (!isAdidasStyleSku(existing.sku) && (newColorName !== existing.colorName || newSizeName !== existing.sizeName)) {
+      // Only recalculate legacy structured SKUs; 6-char Adidas SKUs remain permanent even if labels change
       if (updatedClassificationAttrs && Array.isArray(updatedClassificationAttrs) && updatedClassificationAttrs.length > 0) {
         const tierCodes = updatedClassificationAttrs.map((a: any) => a.code || "01");
         newSku = generateDynamicSku(existing.category.codeLetter, existing.subcategory.codeLetter, existing.itemCode, tierCodes);
@@ -118,19 +119,10 @@ export async function PUT(request: Request, { params }: Params) {
       }
     }
 
-    let newBarcode = existing.barcode;
-    let needsReprint = existing.barcodeNeedsReprint;
-
+    // Retail barcode is fixed permanently per variant (decoupled from manufacturer/origin changes)
+    const newBarcode = existing.barcode;
+    const needsReprint = existing.barcodeNeedsReprint;
     const targetMfrId = manufacturerId !== undefined ? (manufacturerId || null) : existing.manufacturerId;
-    if (targetMfrId !== existing.manufacturerId) {
-      let mCode = "000";
-      if (targetMfrId) {
-        const m = await prisma.manufacturer.findUnique({ where: { id: targetMfrId } });
-        if (m) mCode = m.code;
-      }
-      newBarcode = generateEan8Barcode(mCode, existing.itemCode);
-      needsReprint = true;
-    }
 
     // Resolve Collection updates
     let targetCollectionId = existing.collectionId;

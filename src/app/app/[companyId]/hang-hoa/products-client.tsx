@@ -56,6 +56,8 @@ import {
   Camera,
   Boxes,
   Calculator,
+  Globe,
+  RefreshCw,
 } from "lucide-react";
 import { cn, formatThousandDots, parseThousandDots, parseThousandNumber } from "@/lib/utils";
 import { FastInfoTooltip } from "@/components/ui/fast-info-tooltip";
@@ -69,6 +71,13 @@ import type { CostType, PricingStrategy, CostBreakdown } from "@/lib/pricing-eng
 import {
   generateSku,
   generateDynamicSku,
+  generateAdidasSkus,
+  generateAdidasSku,
+  generateFixedRetailBarcode,
+  formatClusterSkuDisplay,
+  generateOriginBatchCode,
+  getCountryIsoCode,
+  isAdidasStyleSku,
   getClassificationOptionCode,
   generateEan8Barcode,
   getColorCode,
@@ -126,6 +135,7 @@ type FactoryOrder = {
   batchCode: string;
   manufacturerId?: string;
   manufacturerName: string;
+  manufacturer?: { id: string; code: string; name: string; country?: string | null } | null;
   productId?: string;
   productName: string;
   sku?: string;
@@ -555,12 +565,18 @@ export function ProductsClient({
     { id: "item-init-1", productId: "", productName: "", sku: "", colorName: "", sizeName: "", orderQuantity: 100, unitCost: 0, lineTotalCost: 0 }
   ]);
 
-  const getClusterKey = useCallback((sku: string, id: string) => {
+  const getClusterKey = useCallback((sku: string, id: string, productId?: string) => {
     const clean = (sku || "").trim().toUpperCase();
+    const matchedProd =
+      (productId ? products.find((p) => p.id === productId) : undefined) ||
+      (clean ? products.find((p) => p.sku.trim().toUpperCase() === clean) : undefined);
+    if (matchedProd) {
+      return `PROD_${matchedProd.category.id}_${matchedProd.subcategory.id}_${matchedProd.itemCode || matchedProd.sku.slice(0, 6)}`;
+    }
     if (clean.length >= 5) return clean.slice(0, 5);
     if (clean.length > 0) return clean;
     return `TEMP_${id}`;
-  }, []);
+  }, [products]);
 
   const addPoItemRow = useCallback(() => {
     setPoItems((prev) => [
@@ -570,7 +586,13 @@ export function ProductsClient({
   }, []);
 
   const addVariantToCluster = useCallback((clusterKey: string, sampleSku: string, productName: string) => {
-    const prefix = sampleSku && sampleSku.length >= 5 ? sampleSku.slice(0, 5).toUpperCase() : (clusterKey.startsWith("TEMP_") ? "" : clusterKey);
+    const prefix = isAdidasStyleSku(sampleSku)
+      ? ""
+      : sampleSku && sampleSku.length >= 5
+      ? sampleSku.slice(0, 5).toUpperCase()
+      : clusterKey.startsWith("TEMP_") || clusterKey.startsWith("PROD_")
+      ? ""
+      : clusterKey;
     setPoItems((prev) => [
       ...prev,
       {
@@ -593,7 +615,7 @@ export function ProductsClient({
 
   const removeCluster = useCallback((clusterKey: string) => {
     setPoItems((prev) => {
-      const remaining = prev.filter((i) => getClusterKey(i.sku, i.id) !== clusterKey);
+      const remaining = prev.filter((i) => getClusterKey(i.sku, i.id, i.productId) !== clusterKey);
       if (remaining.length === 0) {
         return [{ id: `item-${Date.now()}`, productId: "", productName: "", sku: "", colorName: "", sizeName: "", orderQuantity: 100, unitCost: 0, lineTotalCost: 0 }];
       }
@@ -689,12 +711,12 @@ export function ProductsClient({
     setPoClusterBatchInputs((prev) => ({ ...prev, [clusterKey]: valStr }));
     const totalAmount = parseFloat(valStr) || 0;
     setPoItems((prev) => {
-      const clusterItems = prev.filter((i) => getClusterKey(i.sku, i.id) === clusterKey);
+      const clusterItems = prev.filter((i) => getClusterKey(i.sku, i.id, i.productId) === clusterKey);
       const clusterTotalQty = clusterItems.reduce((acc, i) => acc + (Number(i.orderQuantity) || 0), 0);
       if (totalAmount >= 0 && clusterTotalQty > 0) {
         const avgUnit = Math.round(totalAmount / clusterTotalQty);
         return prev.map((item) => {
-          if (getClusterKey(item.sku, item.id) !== clusterKey) return item;
+          if (getClusterKey(item.sku, item.id, item.productId) !== clusterKey) return item;
           const qty = Number(item.orderQuantity) || 0;
           return {
             ...item,
@@ -707,7 +729,7 @@ export function ProductsClient({
     });
   }, [getClusterKey]);
 
-  // Gom nhóm danh sách sản phẩm theo mã 5 ký tự đầu (Product Cluster)
+  // Gom nhóm danh sách sản phẩm theo dòng sản phẩm / cụm SKU
   const poClusters = useMemo(() => {
     const clusterMap: Record<string, {
       key: string;
@@ -719,12 +741,22 @@ export function ProductsClient({
     }> = {};
 
     for (const item of poItems) {
-      const key = getClusterKey(item.sku, item.id);
+      const key = getClusterKey(item.sku, item.id, item.productId);
       if (!clusterMap[key]) {
         const isTemp = key.startsWith("TEMP_");
+        const matchedProd =
+          (item.productId ? products.find((p) => p.id === item.productId) : undefined) ||
+          (item.sku ? products.find((p) => p.sku.trim().toUpperCase() === item.sku.trim().toUpperCase()) : undefined);
+        const displayPrefix = isTemp
+          ? ""
+          : matchedProd
+          ? matchedProd.itemCode || matchedProd.sku
+          : key.startsWith("PROD_")
+          ? item.sku || ""
+          : key;
         clusterMap[key] = {
           key,
-          prefix: isTemp ? "" : key,
+          prefix: displayPrefix,
           isTemp,
           productName: item.productName || "",
           sampleSku: item.sku || "",
@@ -783,7 +815,7 @@ export function ProductsClient({
         suggestedShopeePrice,
       };
     });
-  }, [poItems, poClusterCosts, poClusterMargins, poTargetMargin, unitFixedCost, channelFeeSummary, getClusterKey]);
+  }, [poItems, poClusterCosts, poClusterMargins, poTargetMargin, unitFixedCost, channelFeeSummary, getClusterKey, products]);
 
   // Tổng hợp toàn bộ đơn đặt hàng NSX
   const poOverallSummary = useMemo(() => {
@@ -823,6 +855,39 @@ export function ProductsClient({
   // Barcode Printing state (Sales Barcode Tag Modal)
   const [selectedBarcodeProduct, setSelectedBarcodeProduct] = useState<Product | null>(null);
 
+  const selectedBarcodeProductBatches = useMemo(() => {
+    if (!selectedBarcodeProduct) return [];
+    const targetSku = (selectedBarcodeProduct.sku || "").trim().toLowerCase();
+    return factoryOrders
+      .filter((o) => {
+        if (o.items && o.items.length > 0) {
+          return o.items.some(
+            (it) =>
+              (it.productId && it.productId === selectedBarcodeProduct.id) ||
+              (targetSku && it.sku && it.sku.trim().toLowerCase() === targetSku)
+          );
+        }
+        return (
+          (o.productId && o.productId === selectedBarcodeProduct.id) ||
+          (targetSku && o.sku && o.sku.trim().toLowerCase() === targetSku)
+        );
+      })
+      .map((o) => {
+        const mfr =
+          o.manufacturer ||
+          manufacturers.find((m) => (o.manufacturerId && m.id === o.manufacturerId) || m.name === o.manufacturerName) ||
+          null;
+        return {
+          id: o.id,
+          code: o.code,
+          batchCode: o.batchCode,
+          manufacturerName: o.manufacturerName,
+          country: mfr?.country || null,
+          orderDate: o.orderDate,
+        };
+      });
+  }, [selectedBarcodeProduct, factoryOrders, manufacturers]);
+
   // Check Overdue Orders
   const overdueOrders = useMemo(() => {
     return factoryOrders.filter(
@@ -849,10 +914,12 @@ export function ProductsClient({
       : `${mainItem.productName || mainItem.sku}${mainItem.colorName ? ` • ${mainItem.colorName}` : ""}${mainItem.sizeName ? ` (${mainItem.sizeName})` : ""}`;
 
     const orderNum = factoryOrders.length + 1;
-    const letters = "YBCADAEFGHJKLMNPQRSTUVWXYZ";
-    const letter = letters[orderNum % letters.length];
-    const num = String((orderNum % 99) || 1).padStart(2, "0");
-    const batchCode = `${letter}${num}`;
+    const selectedMfr = manufacturers.find((m) => m.name === poMfrName);
+    const batchCode = generateOriginBatchCode(
+      selectedMfr?.country,
+      selectedMfr?.code,
+      factoryOrders.map((o) => o.batchCode)
+    );
     const code = `PO-${new Date().toISOString().slice(0, 10).replace(/-/g, "")}-${String(orderNum).padStart(3, "0")}`;
 
     try {
@@ -862,6 +929,7 @@ export function ProductsClient({
         body: JSON.stringify({
           code,
           batchCode,
+          manufacturerId: selectedMfr?.id || undefined,
           manufacturerName: poMfrName,
           productName: summaryTitle,
           sku: mainItem.sku || undefined,
@@ -891,7 +959,7 @@ export function ProductsClient({
           totalCost: poOverallSummary.totalCost,
           suggestedPrice: poClusters[0]?.suggestedPosPrice || 0,
           items: validItems.map((item) => {
-            const cl = poClusters.find((c) => c.key === getClusterKey(item.sku, item.id));
+            const cl = poClusters.find((c) => c.key === getClusterKey(item.sku, item.id, item.productId));
             const clusterSharePerUnit = cl && cl.totalQty > 0 ? Math.round(cl.totalCustomCosts / cl.totalQty) : 0;
             const directUnit = Number(item.unitCost) || 0;
             const finalUnitCost = directUnit > 0 ? (directUnit + clusterSharePerUnit) : (cl?.unitCostAvg || 0);
@@ -1506,6 +1574,10 @@ export function ProductsClient({
       group.variants.push({ ...p, incomingQuantity: incomingQty });
     }
 
+    for (const g of groupsMap.values()) {
+      g.baseSku = formatClusterSkuDisplay(g.variants, g.baseSku);
+    }
+
     return Array.from(groupsMap.values());
   }, [filteredInventoryProducts, getIncomingQtyForSku, getProductTierLabels]);
 
@@ -1675,10 +1747,26 @@ export function ProductsClient({
   const [editingMfr, setEditingMfr] = useState<Manufacturer | null>(null);
   const [mfrName, setMfrName] = useState("");
   const [mfrCode, setMfrCode] = useState("");
+  const [mfrCountry, setMfrCountry] = useState("Việt Nam");
   const [mfrAddress, setMfrAddress] = useState("");
   const [mfrPhone, setMfrPhone] = useState("");
   const [mfrTaxId, setMfrTaxId] = useState("");
   const [isMfrSubmitting, setIsMfrSubmitting] = useState(false);
+
+  // Stable random SKU & Fixed Barcode pool for the Add Product modal (never flickers while typing; re-rolls on open or click "Đổi mã")
+  const [previewPool, setPreviewPool] = useState<{ skus: string[]; barcodes: string[] }>({ skus: [], barcodes: [] });
+  const rollPreviewSkuPool = useCallback(() => {
+    const existingSkus = products.map((p) => p.sku).filter(Boolean);
+    const existingBarcodes = new Set(products.map((p) => p.barcode).filter(Boolean));
+    const skus = generateAdidasSkus(200, existingSkus);
+    const barcodes: string[] = [];
+    for (let i = 0; i < 200; i++) {
+      const bc = generateFixedRetailBarcode(existingBarcodes);
+      existingBarcodes.add(bc);
+      barcodes.push(bc);
+    }
+    setPreviewPool({ skus, barcodes });
+  }, [products]);
 
   // Handle Add Product
   const handleAddProduct = async (e: React.FormEvent) => {
@@ -1736,6 +1824,16 @@ export function ProductsClient({
         }
       }
 
+      // Map previewed 6-char Adidas SKUs so saved SKUs match the live preview 100%
+      const previewSkusPayload: Record<string, string> = {};
+      if (previewData.activeGroupCount === 0) {
+        previewSkusPayload["__SINGLE__"] = previewData.skuPreview;
+      } else {
+        for (const pv of previewData.previewVariants) {
+          previewSkusPayload[pv.combinationName] = pv.sku;
+        }
+      }
+
       const res = await fetch("/api/products", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -1753,6 +1851,7 @@ export function ProductsClient({
           colorName: finalColorName,
           sizeName: finalSizeName,
           classificationGroups: payloadClassificationGroups,
+          previewSkus: previewSkusPayload,
           unit,
           costPrice: parseFloat(costPrice) || 0,
           sellingPrice: parseFloat(sellingPrice) || 0,
@@ -1798,6 +1897,7 @@ export function ProductsClient({
         body: JSON.stringify({
           name: mfrName,
           code: mfrCode,
+          country: mfrCountry.trim() || "Việt Nam",
           address: mfrAddress,
           phone: mfrPhone,
           taxId: mfrTaxId,
@@ -1808,7 +1908,7 @@ export function ProductsClient({
       if (editingMfr) {
         notify({ tone: "success", title: "Cập nhật thành công", body: `Đã sửa thông tin Nhà sản xuất "${result.name}"` });
       } else {
-        notify({ tone: "success", title: "Tạo NSX thành công", body: `Đã thêm Nhà sản xuất "${result.name}" (Mã: ${result.code})` });
+        notify({ tone: "success", title: "Tạo NSX thành công", body: `Đã thêm Nhà sản xuất "${result.name}" (Mã: ${result.code} • ${result.country || "Việt Nam"})` });
       }
 
       if (!editingMfr) setManufacturerId(result.id);
@@ -1816,6 +1916,7 @@ export function ProductsClient({
       setEditingMfr(null);
       setMfrName("");
       setMfrCode("");
+      setMfrCountry("Việt Nam");
       setMfrAddress("");
       setMfrPhone("");
       setMfrTaxId("");
@@ -2246,9 +2347,10 @@ export function ProductsClient({
     setCatMode("SELECT");
     setMatMode("SELECT");
     setBrandMode("SELECT");
+    rollPreviewSkuPool();
   };
 
-  // Live SKU & Barcode preview calculation (Guaranteed Unique & Supports 0 to 3 classification tiers with 4 to 10 characters SKU)
+  // Live 6-Char Adidas-Style SKU & Fixed Retail EAN-8 Barcode Preview (No Suffix, Decoupled from Category/Material/NSX)
   const previewData = useMemo(() => {
     const catObj = categoriesList.find((c) => c.name === categoryName);
     const catLet = catMode === "ADD" 
@@ -2264,106 +2366,95 @@ export function ProductsClient({
       ? (editMatLetter || "A").slice(0, 1).toUpperCase() 
       : (matObj ? matObj.letter : (stringToUniqueLetter(subcategoryName) || (customMatLetter || "A")));
 
-    const existingSkus = products.map((p) => p.sku).filter(Boolean);
-    const itemCode = getUniqueItemCode(existingSkus, catLet, subcatLet);
-
-    const mfr = manufacturers.find((m) => m.id === manufacturerId);
-    const mCode = mfr ? mfr.code : "000";
-
     const activeGroups = classificationGroups
       .filter((g) => g.name.trim() && g.options.length > 0)
       .slice(0, 3);
 
-    type PreviewVariantItem = {
+    type ComboDraft = {
       combinationName: string;
-      sku: string;
-      barcode: string;
       tierCodes: string[];
     };
 
-    const previewVariants: PreviewVariantItem[] = [];
+    const drafts: ComboDraft[] = [];
 
     if (activeGroups.length === 0) {
-      const sku = generateDynamicSku(catLet, subcatLet, itemCode, []);
-      const barcode = generateEan8Barcode(mCode, "0001");
-      previewVariants.push({
+      drafts.push({
         combinationName: name.trim() || "Sản phẩm đơn (Không biến thể)",
-        sku,
-        barcode,
         tierCodes: [],
       });
     } else if (activeGroups.length === 1) {
       const g1 = activeGroups[0];
       g1.options.forEach((opt1, idx1) => {
         const c1 = getClassificationOptionCode(g1.name, opt1, idx1);
-        const sku = generateDynamicSku(catLet, subcatLet, itemCode, [c1]);
-        const barcode = generateEan8Barcode(mCode, String(idx1 + 1).padStart(4, "0"));
-        previewVariants.push({
-          combinationName: opt1,
-          sku,
-          barcode,
-          tierCodes: [c1],
-        });
+        drafts.push({ combinationName: opt1, tierCodes: [c1] });
       });
     } else if (activeGroups.length === 2) {
       const [g1, g2] = activeGroups;
-      let counter = 0;
       g1.options.forEach((opt1, idx1) => {
         const c1 = getClassificationOptionCode(g1.name, opt1, idx1);
         g2.options.forEach((opt2, idx2) => {
-          counter++;
           const c2 = getClassificationOptionCode(g2.name, opt2, idx2);
-          const sku = generateDynamicSku(catLet, subcatLet, itemCode, [c1, c2]);
-          const barcode = generateEan8Barcode(mCode, String(counter).padStart(4, "0"));
-          previewVariants.push({
-            combinationName: `${opt1} • ${opt2}`,
-            sku,
-            barcode,
-            tierCodes: [c1, c2],
-          });
+          drafts.push({ combinationName: `${opt1} • ${opt2}`, tierCodes: [c1, c2] });
         });
       });
     } else if (activeGroups.length === 3) {
       const [g1, g2, g3] = activeGroups;
-      let counter = 0;
       g1.options.forEach((opt1, idx1) => {
         const c1 = getClassificationOptionCode(g1.name, opt1, idx1);
         g2.options.forEach((opt2, idx2) => {
           const c2 = getClassificationOptionCode(g2.name, opt2, idx2);
           g3.options.forEach((opt3, idx3) => {
-            counter++;
             const c3 = getClassificationOptionCode(g3.name, opt3, idx3);
-            const sku = generateDynamicSku(catLet, subcatLet, itemCode, [c1, c2, c3]);
-            const barcode = generateEan8Barcode(mCode, String(counter).padStart(4, "0"));
-            previewVariants.push({
-              combinationName: `${opt1} • ${opt2} • ${opt3}`,
-              sku,
-              barcode,
-              tierCodes: [c1, c2, c3],
-            });
+            drafts.push({ combinationName: `${opt1} • ${opt2} • ${opt3}`, tierCodes: [c1, c2, c3] });
           });
         });
       });
     }
 
+    const usedSkus = new Set(products.map((p) => p.sku.trim().toUpperCase()).filter(Boolean));
+    const usedBarcodes = new Set(products.map((p) => p.barcode.trim()).filter(Boolean));
+
+    const previewVariants = drafts.map((d, idx) => {
+      let sku = previewPool.skus[idx];
+      if (!sku || usedSkus.has(sku)) {
+        sku = generateAdidasSku(usedSkus);
+      }
+      usedSkus.add(sku);
+
+      let barcode = previewPool.barcodes[idx];
+      if (!barcode || usedBarcodes.has(barcode)) {
+        barcode = generateFixedRetailBarcode(usedBarcodes);
+      }
+      usedBarcodes.add(barcode);
+
+      return {
+        combinationName: d.combinationName,
+        sku,
+        barcode,
+        tierCodes: d.tierCodes,
+      };
+    });
+
     const firstVariant = previewVariants[0];
-    const skuPreview = firstVariant ? firstVariant.sku : `${catLet}${subcatLet}${itemCode}`;
-    const barcodePreview = firstVariant ? firstVariant.barcode : generateEan8Barcode(mCode, "0001");
+    const skuPreview = firstVariant ? firstVariant.sku : "KG2927";
+    const skuRangeDisplay = formatClusterSkuDisplay(previewVariants, skuPreview);
+    const barcodePreview = firstVariant ? firstVariant.barcode : generateFixedRetailBarcode(usedBarcodes);
     const skuLength = skuPreview.length;
     const variantCount = previewVariants.length;
 
     return {
       skuPreview,
+      skuRangeDisplay,
       barcodePreview,
       skuLength,
       variantCount,
       catLet,
       subcatLet,
-      itemCode,
+      itemCode: skuPreview,
       previewVariants,
       activeGroupCount: activeGroups.length,
     };
-  }, [categoryName, subcategoryName, customCatLetter, customMatLetter, editCatLetter, editMatLetter, catMode, matMode, classificationGroups, manufacturerId, manufacturers, categoriesList, materialsList, products, name]);
+  }, [categoryName, subcategoryName, customCatLetter, customMatLetter, editCatLetter, editMatLetter, catMode, matMode, classificationGroups, categoriesList, materialsList, products, name, previewPool]);
 
   // Grouped Products calculation for Tab Sản phẩm (Tách cụm theo Nhóm phân loại 1 / Màu, trùng 6 ký tự đầu SKU)
   type GroupItemType = {
@@ -2817,6 +2908,9 @@ export function ProductsClient({
       if (p.sellingPrice < group.minPrice) group.minPrice = p.sellingPrice;
       if (p.sellingPrice > group.maxPrice) group.maxPrice = p.sellingPrice;
     }
+    for (const g of groupsMap.values()) {
+      g.baseSku = formatClusterSkuDisplay(g.variants, g.baseSku);
+    }
     return Array.from(groupsMap.values());
   }, [filteredProducts, getProductTierLabels]);
 
@@ -3047,6 +3141,12 @@ export function ProductsClient({
                         const passRate = o.orderQuantity > 0 && o.qcPassedQuantity !== undefined
                           ? (((o.qcPassedQuantity || 0) / o.orderQuantity) * 100).toFixed(1)
                           : "0.0";
+                        const matchedMfr =
+                          o.manufacturer ||
+                          manufacturers.find((m) => (o.manufacturerId && m.id === o.manufacturerId) || m.name === o.manufacturerName) ||
+                          null;
+                        const originCountry = matchedMfr?.country || null;
+                        const originIso = originCountry ? getCountryIsoCode(originCountry) : null;
 
                         return (
                           <tr
@@ -3056,11 +3156,23 @@ export function ProductsClient({
                             title="Click để xem chi tiết lô hàng"
                           >
                             <td className="px-6 py-4">
-                              <div className="font-mono font-bold text-indigo-600 dark:text-indigo-300 group-hover:text-indigo-800 dark:group-hover:text-indigo-200 text-sm flex items-center gap-1.5 font-semibold">
-                                <Tag className="h-3.5 w-3.5 text-indigo-500 dark:text-indigo-400" />
-                                {o.batchCode || o.code}
+                              <div className="font-mono font-bold text-indigo-600 dark:text-indigo-300 group-hover:text-indigo-800 dark:group-hover:text-indigo-200 text-sm flex items-center gap-1.5 flex-wrap">
+                                <Tag className="h-3.5 w-3.5 text-indigo-500 dark:text-indigo-400 shrink-0" />
+                                <span>{o.batchCode || o.code}</span>
+                                {originIso && (
+                                  <span
+                                    className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-slate-100 dark:bg-[#26262B] border border-slate-200 dark:border-neutral-700 text-[10px] font-sans font-bold text-slate-600 dark:text-neutral-300"
+                                    title={`Xuất xứ: ${originCountry}`}
+                                  >
+                                    <Globe className="h-2.5 w-2.5 text-slate-400" />
+                                    {originIso}
+                                  </span>
+                                )}
                               </div>
-                              <div className="text-xs text-slate-400 dark:text-neutral-400 mt-1 flex items-center gap-2">
+                              <div className="text-[11px] font-mono text-slate-400 dark:text-neutral-400 mt-0.5">
+                                {o.code}
+                              </div>
+                              <div className="text-xs text-slate-400 dark:text-neutral-400 mt-0.5 flex items-center gap-2">
                                 <span>OD: {o.orderDate}</span>
                                 {o.receivedDate && <span className="text-emerald-600 dark:text-emerald-400 font-semibold">• RC: {o.receivedDate}</span>}
                               </div>
@@ -3068,8 +3180,15 @@ export function ProductsClient({
 
                             <td className="px-6 py-4">
                               <div className="font-bold text-slate-900 dark:text-white flex items-center gap-1.5">
-                                <Factory className="h-4 w-4 text-indigo-500 dark:text-indigo-400" /> {o.manufacturerName}
+                                <Factory className="h-4 w-4 text-indigo-500 dark:text-indigo-400 shrink-0" /> {o.manufacturerName}
                               </div>
+                              {originCountry && (
+                                <div className="text-[11px] text-slate-500 dark:text-neutral-400 mt-0.5 flex items-center gap-1">
+                                  <Globe className="h-3 w-3 text-slate-400" />
+                                  <span>Xuất xứ: <strong className="text-slate-700 dark:text-neutral-200">{originCountry}</strong></span>
+                                  {matchedMfr?.code && <span className="font-mono text-slate-400">({matchedMfr.code})</span>}
+                                </div>
+                              )}
                               <div className="text-xs text-slate-400 dark:text-neutral-400 mt-0.5 flex items-center gap-1">
                                 Hẹn giao: <span className={isPoOverdue ? "text-rose-600 dark:text-rose-400 font-bold" : "text-slate-600 dark:text-neutral-300"}>{o.expectedDate}</span>
                                 {isPoOverdue && (
@@ -3337,8 +3456,8 @@ export function ProductsClient({
                                 </div>
                               </td>
 
-                              <td className="px-6 py-4 font-mono font-bold text-indigo-600 dark:text-indigo-300">
-                                {g.baseSku}xx
+                              <td className="px-6 py-4 font-mono font-bold text-indigo-600 dark:text-indigo-300 whitespace-nowrap">
+                                {g.baseSku}
                               </td>
 
                               <td className="px-6 py-4">
@@ -3532,7 +3651,7 @@ export function ProductsClient({
                                           const groupTitle = g.colorName ? `${g.name} - ${g.tier1ShortLabel} ${g.colorName}` : g.name;
                                           const ok = await confirm({
                                             title: `Xác nhận xóa cụm sản phẩm?`,
-                                            description: `Bạn có chắc muốn xóa vĩnh viễn cụm sản phẩm "${groupTitle}" (Mã gốc: ${g.baseSku}xx) cùng toàn bộ ${g.variants.length} biến thể của cụm này?`,
+                                            description: `Bạn có chắc muốn xóa vĩnh viễn cụm sản phẩm "${groupTitle}" (Mã SKU: ${g.baseSku}) cùng toàn bộ ${g.variants.length} biến thể của cụm này?`,
                                             confirmLabel: "Xóa toàn bộ",
                                             cancelLabel: "Hủy",
                                             tone: "destructive",
@@ -3917,8 +4036,8 @@ export function ProductsClient({
                                 </div>
                               </td>
 
-                              <td className="px-4 py-3 font-mono font-bold text-indigo-600 dark:text-indigo-300 text-xs">
-                                {g.baseSku}xx
+                              <td className="px-4 py-3 font-mono font-bold text-indigo-600 dark:text-indigo-300 text-xs whitespace-nowrap">
+                                {g.baseSku}
                               </td>
 
                               <td className="px-4 py-3 text-center">
@@ -4378,11 +4497,20 @@ export function ProductsClient({
 
               {/* Manufacturer Info Card */}
               {selectedInventoryProduct.manufacturer && (
-                <div className="p-4 rounded-xl bg-slate-50 dark:bg-[#202024] border border-slate-200 dark:border-neutral-700 text-xs space-y-1">
-                  <div className="font-bold text-slate-800 dark:text-white text-sm flex items-center gap-1.5 mb-1">
-                    <Factory className="h-4 w-4 text-indigo-600 dark:text-indigo-400" /> Nhà sản xuất: {selectedInventoryProduct.manufacturer.name}
+                <div className="p-4 rounded-xl bg-slate-50 dark:bg-[#202024] border border-slate-200 dark:border-neutral-700 text-xs space-y-1.5">
+                  <div className="font-bold text-slate-800 dark:text-white text-sm flex items-center justify-between gap-2 mb-1">
+                    <span className="flex items-center gap-1.5">
+                      <Factory className="h-4 w-4 text-indigo-600 dark:text-indigo-400" /> Nhà sản xuất mặc định: {selectedInventoryProduct.manufacturer.name}
+                    </span>
+                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-indigo-50 dark:bg-indigo-950/60 border border-indigo-200 dark:border-indigo-800/60 font-mono text-[11px] font-bold text-indigo-700 dark:text-indigo-300">
+                      <Globe className="h-3 w-3" />
+                      {getCountryIsoCode(selectedInventoryProduct.manufacturer.country)}-{selectedInventoryProduct.manufacturer.code}
+                    </span>
                   </div>
-                  <div>Mã NSX: <b className="text-slate-900 dark:text-white">{selectedInventoryProduct.manufacturer.code}</b></div>
+                  <div className="flex flex-wrap gap-x-4 gap-y-1">
+                    <div>Mã NSX: <b className="font-mono text-slate-900 dark:text-white">{selectedInventoryProduct.manufacturer.code}</b></div>
+                    <div>Xuất xứ: <b className="text-slate-900 dark:text-white">{selectedInventoryProduct.manufacturer.country || "Việt Nam"}</b></div>
+                  </div>
                   {selectedInventoryProduct.manufacturer.phone && <div>Số điện thoại liên hệ: <b className="text-slate-900 dark:text-white">{selectedInventoryProduct.manufacturer.phone}</b></div>}
                   {selectedInventoryProduct.manufacturer.address && <div>Địa chỉ xưởng: <span className="text-slate-700 dark:text-neutral-300">{selectedInventoryProduct.manufacturer.address}</span></div>}
                 </div>
@@ -4392,17 +4520,17 @@ export function ProductsClient({
               <div className="space-y-2">
                 <h4 className="font-bold text-slate-900 dark:text-white text-sm flex items-center gap-1.5">
                   <Layers className="h-4 w-4 text-indigo-600 dark:text-indigo-400" />
-                  Lịch sử Các Lô Hàng Sản Xuất Nhập Vào Kho:
+                  Lịch sử Các Lô Hàng & Xuất Xứ Nhập Vào Kho:
                 </h4>
 
                 <div className="overflow-x-auto rounded-xl border border-slate-200 dark:border-neutral-700">
                   <table className="w-full text-xs text-left">
                     <thead>
                       <tr className="bg-slate-100/80 dark:bg-[#26262B] border-b dark:border-neutral-700 text-slate-600 dark:text-neutral-200 uppercase font-bold">
-                        <th className="px-3 py-2.5">Mã Lô Hàng</th>
-                        <th className="px-3 py-2.5">Ngày Đặt (OD)</th>
-                        <th className="px-3 py-2.5">Ngày Nhập (RC)</th>
-                        <th className="px-3 py-2.5 text-center">Số lượng nhập</th>
+                        <th className="px-3 py-2.5">Mã Lô / Xuất xứ</th>
+                        <th className="px-3 py-2.5">NSX / Quốc gia</th>
+                        <th className="px-3 py-2.5">OD / RC</th>
+                        <th className="px-3 py-2.5 text-center">SL nhập</th>
                         <th className="px-3 py-2.5 text-center">Trạng thái</th>
                       </tr>
                     </thead>
@@ -4437,17 +4565,58 @@ export function ProductsClient({
                           );
                         }
 
-                        return matchingBatchesList.map((batch) => (
-                          <tr key={batch.id} className="hover:bg-slate-50 dark:hover:bg-white/5">
-                            <td className="px-3 py-2.5 font-mono font-bold text-indigo-600 dark:text-indigo-300">{batch.batchCode}</td>
-                            <td className="px-3 py-2.5 text-slate-600 dark:text-neutral-300">{batch.orderDate}</td>
-                            <td className="px-3 py-2.5 text-emerald-700 dark:text-emerald-400 font-semibold">{batch.receivedDate || "Chờ QC"}</td>
-                            <td className="px-3 py-2.5 text-center font-mono font-bold text-slate-900 dark:text-white">{batch.qcPassedQuantity || batch.orderQuantity} cái</td>
-                            <td className="px-3 py-2.5 text-center">
-                              <Badge className="bg-emerald-100 text-emerald-700 border-emerald-200 dark:bg-emerald-950/70 dark:text-emerald-300 dark:border-emerald-800/60 font-semibold">Đã nhập kho</Badge>
-                            </td>
-                          </tr>
-                        ));
+                        return matchingBatchesList.map((batch) => {
+                          const batchMfr =
+                            batch.manufacturer ||
+                            manufacturers.find((m) => (batch.manufacturerId && m.id === batch.manufacturerId) || m.name === batch.manufacturerName) ||
+                            null;
+                          const matchedItem = batch.items?.find(
+                            (it) => it.sku && selectedInventoryProduct.sku && it.sku.trim().toLowerCase() === selectedInventoryProduct.sku.trim().toLowerCase()
+                          );
+                          const batchQty = matchedItem
+                            ? (matchedItem.qcPassedQuantity || matchedItem.orderQuantity)
+                            : (batch.qcPassedQuantity || batch.orderQuantity);
+
+                          return (
+                            <tr key={batch.id} className="hover:bg-slate-50 dark:hover:bg-white/5">
+                              <td className="px-3 py-2.5">
+                                <div className="font-mono font-bold text-indigo-600 dark:text-indigo-300">{batch.batchCode}</div>
+                                <div className="text-[10px] font-mono text-slate-400 dark:text-neutral-400">{batch.code}</div>
+                              </td>
+                              <td className="px-3 py-2.5">
+                                <div className="font-semibold text-slate-800 dark:text-white">{batch.manufacturerName}</div>
+                                {batchMfr?.country && (
+                                  <div className="text-[10px] text-slate-500 dark:text-neutral-400 flex items-center gap-1">
+                                    <Globe className="h-2.5 w-2.5" />
+                                    {batchMfr.country} ({getCountryIsoCode(batchMfr.country)})
+                                  </div>
+                                )}
+                              </td>
+                              <td className="px-3 py-2.5">
+                                <div className="text-slate-600 dark:text-neutral-300">OD: {batch.orderDate}</div>
+                                <div className="text-emerald-700 dark:text-emerald-400 font-semibold">RC: {batch.receivedDate || "Chờ QC"}</div>
+                              </td>
+                              <td className="px-3 py-2.5 text-center font-mono font-bold text-slate-900 dark:text-white">{batchQty} cái</td>
+                              <td className="px-3 py-2.5 text-center">
+                                {batch.status === "COMPLETED" && (
+                                  <Badge className="bg-emerald-100 text-emerald-700 border-emerald-200 dark:bg-emerald-950/70 dark:text-emerald-300 dark:border-emerald-800/60 font-semibold">Đã nhập kho</Badge>
+                                )}
+                                {batch.status === "IN_PRODUCTION" && (
+                                  <Badge className="bg-amber-100 text-amber-700 border-amber-200 dark:bg-amber-950/70 dark:text-amber-300 dark:border-amber-800/60 font-semibold">Đang sản xuất</Badge>
+                                )}
+                                {batch.status === "QC_INSPECTION" && (
+                                  <Badge className="bg-indigo-100 text-indigo-700 border-indigo-200 dark:bg-indigo-950/70 dark:text-indigo-300 dark:border-indigo-800/60 font-semibold">Đang QC</Badge>
+                                )}
+                                {batch.status === "PARTIAL_RETURN" && (
+                                  <Badge className="bg-rose-100 text-rose-700 border-rose-200 dark:bg-rose-950/70 dark:text-rose-300 dark:border-rose-800/60 font-semibold">Trả lỗi NSX</Badge>
+                                )}
+                                {batch.status === "PENDING" && (
+                                  <Badge className="bg-slate-100 text-slate-700 border-slate-200 dark:bg-neutral-800 dark:text-neutral-300 font-semibold">Chờ duyệt</Badge>
+                                )}
+                              </td>
+                            </tr>
+                          );
+                        });
                       })()}
                     </tbody>
                   </table>
@@ -4494,64 +4663,94 @@ export function ProductsClient({
             </div>
 
             <form onSubmit={handleCreatePo} className="space-y-4">
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 bg-neutral-50 dark:bg-[#151518] p-4 rounded-xl border border-neutral-200 dark:border-neutral-800">
-                <div>
-                  <div className="flex items-center justify-between mb-1">
-                    <label className="block text-xs font-bold text-neutral-700 dark:text-neutral-300">Nhà sản xuất (NSX) *</label>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setEditingMfr(null);
-                        setMfrName("");
-                        setMfrCode("");
-                        setMfrAddress("");
-                        setMfrPhone("");
-                        setMfrTaxId("");
-                        setShowMfrModal(true);
-                      }}
-                      className="text-xs text-neutral-800 dark:text-neutral-200 font-bold hover:underline"
+              <div className="bg-neutral-50 dark:bg-[#151518] p-4 rounded-xl border border-neutral-200 dark:border-neutral-800 space-y-3">
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                  <div>
+                    <div className="flex items-center justify-between mb-1">
+                      <label className="block text-xs font-bold text-neutral-700 dark:text-neutral-300">Nhà sản xuất (NSX) *</label>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setEditingMfr(null);
+                          setMfrName("");
+                          setMfrCode("");
+                          setMfrCountry("Việt Nam");
+                          setMfrAddress("");
+                          setMfrPhone("");
+                          setMfrTaxId("");
+                          setShowMfrModal(true);
+                        }}
+                        className="text-xs text-neutral-800 dark:text-neutral-200 font-bold hover:underline"
+                      >
+                        + Thêm mới
+                      </button>
+                    </div>
+                    <Select
+                      value={poMfrName}
+                      onChange={(e) => setPoMfrName(e.target.value)}
+                      required
+                      className="bg-white dark:bg-[#18181B] border-neutral-200 dark:border-neutral-800 text-xs"
                     >
-                      + Thêm mới
-                    </button>
+                      <option value="">-- Chọn Nhà sản xuất --</option>
+                      {manufacturers.map((m) => (
+                        <option key={m.id} value={m.name}>
+                          {m.name} ({getCountryIsoCode(m.country)}-{m.code} • {m.country || "Việt Nam"})
+                        </option>
+                      ))}
+                    </Select>
                   </div>
-                  <Select
-                    value={poMfrName}
-                    onChange={(e) => setPoMfrName(e.target.value)}
-                    required
-                    className="bg-white dark:bg-[#18181B] border-neutral-200 dark:border-neutral-800 text-xs"
-                  >
-                    <option value="">-- Chọn Nhà sản xuất --</option>
-                    {manufacturers.map((m) => (
-                      <option key={m.id} value={m.name}>
-                        {m.name} (Mã: {m.code})
-                      </option>
-                    ))}
-                  </Select>
+
+                  <div>
+                    <label className="block text-xs font-bold text-neutral-700 dark:text-neutral-300 mb-1">Ngày đặt hàng (OD)</label>
+                    <Input
+                      type="date"
+                      value={poOrderDate}
+                      onChange={(e) => setPoOrderDate(e.target.value)}
+                      className="bg-white dark:bg-[#18181B] border-neutral-200 dark:border-neutral-800 dark:text-white text-xs font-mono"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-bold text-neutral-700 dark:text-neutral-300 mb-1">Ngày hẹn giao NSX *</label>
+                    <Input
+                      type="date"
+                      value={poExpectedDate}
+                      onChange={(e) => setPoExpectedDate(e.target.value)}
+                      required
+                      className="bg-white dark:bg-[#18181B] border-neutral-200 dark:border-neutral-800 dark:text-white text-xs font-mono"
+                    />
+                  </div>
                 </div>
 
-                <div>
-                  <label className="block text-xs font-bold text-neutral-700 dark:text-neutral-300 mb-1">Ngày đặt hàng (OD)</label>
-                  <Input
-                    type="date"
-                    value={poOrderDate}
-                    onChange={(e) => setPoOrderDate(e.target.value)}
-                    className="bg-white dark:bg-[#18181B] border-neutral-200 dark:border-neutral-800 dark:text-white text-xs font-mono"
-                  />
-                </div>
-
-                <div>
-                  <label className="block text-xs font-bold text-neutral-700 dark:text-neutral-300 mb-1">Ngày hẹn giao NSX *</label>
-                  <Input
-                    type="date"
-                    value={poExpectedDate}
-                    onChange={(e) => setPoExpectedDate(e.target.value)}
-                    required
-                    className="bg-white dark:bg-[#18181B] border-neutral-200 dark:border-neutral-800 dark:text-white text-xs font-mono"
-                  />
-                </div>
+                {/* Live Origin Batch Code Preview */}
+                {(() => {
+                  const selMfr = manufacturers.find((m) => m.name === poMfrName);
+                  if (!selMfr) return null;
+                  const previewBatchCode = generateOriginBatchCode(
+                    selMfr.country,
+                    selMfr.code,
+                    factoryOrders.map((o) => o.batchCode)
+                  );
+                  return (
+                    <div className="flex items-center justify-between flex-wrap gap-2 px-3 py-2 rounded-lg bg-indigo-50/80 dark:bg-indigo-950/40 border border-indigo-200/80 dark:border-indigo-800/60 text-xs">
+                      <span className="flex items-center gap-1.5 text-indigo-900 dark:text-indigo-200 font-medium">
+                        <Globe className="h-3.5 w-3.5 text-indigo-600 dark:text-indigo-400" />
+                        Mã Lô / Xuất xứ tự động cấp cho đơn nhập này:
+                      </span>
+                      <div className="flex items-center gap-2">
+                        <span className="font-mono font-bold text-indigo-700 dark:text-indigo-300 bg-white dark:bg-[#18181B] px-2.5 py-0.5 rounded-md border border-indigo-200 dark:border-indigo-800">
+                          {previewBatchCode}
+                        </span>
+                        <span className="text-[11px] text-indigo-700/80 dark:text-indigo-300/80">
+                          ({selMfr.country || "Việt Nam"} • NSX {selMfr.code})
+                        </span>
+                      </div>
+                    </div>
+                  );
+                })()}
               </div>
 
-              {/* Danh sách các cụm sản phẩm (Tự động gom nhóm theo mã 5 ký tự đầu) */}
+              {/* Danh sách các cụm sản phẩm (Tự động gom nhóm theo dòng sản phẩm) */}
               <div className="space-y-5">
                 <div className="flex items-center justify-between">
                   <div className="flex items-center gap-1.5">
@@ -4559,7 +4758,7 @@ export function ProductsClient({
                       <Layers className="h-4 w-4 text-neutral-700 dark:text-neutral-300" /> Danh sách mặt hàng & biến thể đặt xưởng ({poClusters.length} mặt hàng)
                     </h4>
                     <FastInfoTooltip
-                      content="Hệ thống tự động gom các biến thể có cùng mã 5 ký tự đầu thành 1 cụm sản phẩm để bóc tách chi phí và định giá riêng biệt."
+                      content="Hệ thống tự động gom các biến thể cùng dòng sản phẩm thành 1 cụm để bóc tách chi phí và định giá riêng biệt."
                       side="bottom"
                       align="left"
                     />
@@ -5265,26 +5464,36 @@ export function ProductsClient({
             {/* Scrollable Form Body */}
             <form onSubmit={handleAddProduct} className="flex flex-col flex-1 overflow-hidden">
               <div className="p-6 space-y-5 overflow-y-auto max-h-[calc(90vh-130px)]">
-                {/* SKU Preview Banner - Neutral Charcoal/Graphite with Amber highlights */}
+                {/* SKU Preview Banner - 6-Char Adidas Standard + Fixed Retail EAN-8 Barcode */}
                 <div className="p-4 rounded-xl bg-slate-900 dark:bg-[#1E1E1E] text-white shadow-lg space-y-2 border border-slate-800 dark:border-[#3C3C3C]">
-                  <div className="flex items-center justify-between">
+                  <div className="flex items-center justify-between gap-2 flex-wrap">
                     <span className="text-[11px] font-bold uppercase tracking-wider text-slate-300 dark:text-[#CCCCCC] flex items-center gap-1.5">
-                      <Sparkles className="h-3.5 w-3.5 text-amber-400" /> Mã SKU Tự Động Sinh:
+                      <Sparkles className="h-3.5 w-3.5 text-amber-400" /> Mã SKU Tự Động Sinh (Chuẩn 6 ký tự):
                     </span>
-                    <span className="px-2.5 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 border border-emerald-500/30 text-[11px] font-semibold">
-                      ✓ Duy nhất (Không trùng)
-                    </span>
-                  </div>
-                  <div className="flex items-baseline justify-between pt-0.5">
                     <div className="flex items-center gap-2">
-                      <span className="font-mono font-black text-2xl tracking-wider text-amber-300">
-                        {previewData.skuPreview}
+                      <button
+                        type="button"
+                        onClick={rollPreviewSkuPool}
+                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-white/10 hover:bg-white/20 text-slate-200 border border-white/15 text-[11px] font-semibold transition-colors"
+                        title="Sinh ngẫu nhiên bộ mã SKU 6 ký tự mới"
+                      >
+                        <RefreshCw className="h-3 w-3" /> Đổi mã
+                      </button>
+                      <span className="px-2.5 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 border border-emerald-500/30 text-[11px] font-semibold">
+                        ✓ Duy nhất (5,76 triệu mã)
                       </span>
-                      <span className="text-xs text-slate-300 dark:text-[#CCCCCC] bg-white/10 dark:bg-[#2D2D30] border border-white/10 dark:border-[#3C3C3C] px-2 py-0.5 rounded font-mono">
-                        [{previewData.catLet} + {previewData.subcatLet} + {previewData.itemCode}]
+                    </div>
+                  </div>
+                  <div className="flex items-baseline justify-between gap-2 flex-wrap pt-0.5">
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <span className="font-mono font-black text-2xl tracking-wider text-amber-300">
+                        {previewData.skuRangeDisplay}
                       </span>
                       <span className="text-[11px] px-2 py-0.5 rounded-full bg-amber-400/20 text-amber-300 border border-amber-400/30 font-semibold font-mono">
-                        {previewData.skuLength} ký tự
+                        {previewData.skuLength} ký tự • Không hậu tố
+                      </span>
+                      <span className="text-[11px] text-slate-300 dark:text-[#CCCCCC] bg-white/10 dark:bg-[#2D2D30] border border-white/10 dark:border-[#3C3C3C] px-2 py-0.5 rounded font-mono">
+                        EAN-8 cố định: {previewData.barcodePreview}
                       </span>
                     </div>
                     {previewData.variantCount > 1 && (
@@ -6639,18 +6848,64 @@ export function ProductsClient({
                 />
               </div>
 
-              <div>
-                <label className="block text-xs font-bold text-slate-700 dark:text-[#E0E0E0] uppercase tracking-wider mb-1">
-                  Mã NSX (3 chữ số EAN-8 Barcode)
-                </label>
-                <Input
-                  value={mfrCode}
-                  onChange={(e) => setMfrCode(e.target.value.replace(/\D/g, "").slice(0, 3))}
-                  placeholder="Ví dụ: 893 (để trống tự sinh ngẫu nhiên)"
-                  maxLength={3}
-                  className="h-10 text-sm font-mono dark:bg-[#2D2D30] dark:border-[#3C3C3C] dark:text-white"
-                />
-                <p className="text-[11px] text-slate-400 dark:text-[#9D9D9D] mt-1">Dùng để ghép mã vạch sản phẩm chuẩn EAN-8</p>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 dark:text-[#E0E0E0] uppercase tracking-wider mb-1">
+                    Mã NSX (3 chữ số)
+                  </label>
+                  <Input
+                    value={mfrCode}
+                    onChange={(e) => setMfrCode(e.target.value.replace(/\D/g, "").slice(0, 3))}
+                    placeholder="VD: 893 (để trống tự sinh)"
+                    maxLength={3}
+                    className="h-10 text-sm font-mono dark:bg-[#2D2D30] dark:border-[#3C3C3C] dark:text-white"
+                  />
+                </div>
+
+                <div>
+                  <div className="flex items-center justify-between mb-1">
+                    <label className="block text-xs font-bold text-slate-700 dark:text-[#E0E0E0] uppercase tracking-wider">
+                      Quốc gia / Xuất xứ *
+                    </label>
+                    <span className="font-mono text-[10px] font-bold px-1.5 py-0.5 rounded bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800/60">
+                      ISO: {getCountryIsoCode(mfrCountry)}
+                    </span>
+                  </div>
+                  <Input
+                    value={mfrCountry}
+                    onChange={(e) => setMfrCountry(e.target.value)}
+                    placeholder="VD: Việt Nam, Trung Quốc..."
+                    className="h-10 text-sm dark:bg-[#2D2D30] dark:border-[#3C3C3C] dark:text-white"
+                    required
+                  />
+                </div>
+              </div>
+
+              {/* Quick Country Presets + Origin Batch Preview */}
+              <div className="space-y-1.5">
+                <div className="flex flex-wrap gap-1.5">
+                  {["Việt Nam", "Trung Quốc", "Nhật Bản", "Hàn Quốc", "Thái Lan", "Mỹ"].map((c) => (
+                    <button
+                      key={c}
+                      type="button"
+                      onClick={() => setMfrCountry(c)}
+                      className={`px-2 py-0.5 rounded-md text-[11px] font-medium border transition-colors ${
+                        mfrCountry === c
+                          ? "bg-slate-900 dark:bg-white text-white dark:text-black border-slate-900 dark:border-white font-bold"
+                          : "bg-slate-50 dark:bg-[#2D2D30] text-slate-600 dark:text-neutral-300 border-slate-200 dark:border-[#3C3C3C] hover:bg-slate-100 dark:hover:bg-[#37373D]"
+                      }`}
+                    >
+                      {c} ({getCountryIsoCode(c)})
+                    </button>
+                  ))}
+                </div>
+                <p className="text-[11px] text-slate-500 dark:text-[#9D9D9D]">
+                  Mã Lô/Xuất xứ khi nhập hàng sẽ có dạng{" "}
+                  <strong className="font-mono text-indigo-600 dark:text-indigo-400">
+                    {getCountryIsoCode(mfrCountry)}-{(mfrCode || "893").padStart(3, "0")}-01
+                  </strong>
+                  . Không làm thay đổi Barcode bán lẻ cố định của sản phẩm.
+                </p>
               </div>
 
               <div className="grid grid-cols-2 gap-3">
@@ -6729,7 +6984,7 @@ export function ProductsClient({
                       {manufacturers.length} NSX
                     </span>
                   </h3>
-                  <p className="text-xs text-slate-500 dark:text-[#9D9D9D]">Khai báo danh sách xưởng may, nhà cung ứng và mã barcode EAN-8</p>
+                  <p className="text-xs text-slate-500 dark:text-[#9D9D9D]">Khai báo xưởng may, nhà cung ứng & xuất xứ cho Mã Lô nhập hàng ([Quốc gia]-[Mã NSX]-[Đợt])</p>
                 </div>
               </div>
               <div className="flex items-center gap-2">
@@ -6739,6 +6994,7 @@ export function ProductsClient({
                     setEditingMfr(null);
                     setMfrName("");
                     setMfrCode("");
+                    setMfrCountry("Việt Nam");
                     setMfrAddress("");
                     setMfrPhone("");
                     setMfrTaxId("");
@@ -6766,7 +7022,7 @@ export function ProductsClient({
                   </div>
                   <p className="text-sm font-semibold text-slate-700 dark:text-[#E0E0E0]">Chưa có Nhà sản xuất nào</p>
                   <p className="text-xs text-slate-400 dark:text-[#9D9D9D] mt-1 max-w-xs mx-auto">
-                    Thêm các xưởng may hoặc đối tác sản xuất để quản lý đơn đặt hàng và sinh mã vạch Barcode.
+                    Thêm các xưởng may hoặc đối tác sản xuất để quản lý đơn đặt hàng và Mã Lô/Xuất xứ.
                   </p>
                   <Button
                     size="sm"
@@ -6774,6 +7030,7 @@ export function ProductsClient({
                       setEditingMfr(null);
                       setMfrName("");
                       setMfrCode("");
+                      setMfrCountry("Việt Nam");
                       setMfrAddress("");
                       setMfrPhone("");
                       setMfrTaxId("");
@@ -6789,7 +7046,7 @@ export function ProductsClient({
                   <table className="w-full text-xs text-left">
                     <thead>
                       <tr className="bg-slate-50 dark:bg-[#1E1E1E] border-b dark:border-[#3C3C3C] text-slate-600 dark:text-[#E0E0E0] uppercase font-bold">
-                        <th className="px-4 py-3">Mã EAN-8</th>
+                        <th className="px-4 py-3">Mã NSX & Xuất xứ</th>
                         <th className="px-4 py-3">Tên Nhà sản xuất / Xưởng</th>
                         <th className="px-4 py-3">Điện thoại</th>
                         <th className="px-4 py-3">Địa chỉ / MST</th>
@@ -6800,9 +7057,14 @@ export function ProductsClient({
                       {manufacturers.map((m) => (
                         <tr key={m.id} className="hover:bg-slate-50/80 dark:hover:bg-[#2D2D30] transition-colors">
                           <td className="px-4 py-3">
-                            <span className="font-mono font-bold text-slate-900 dark:text-white bg-slate-100 dark:bg-[#2D2D30] border border-slate-200 dark:border-[#3C3C3C] px-2 py-0.5 rounded text-[11px]">
-                              {m.code}
-                            </span>
+                            <div className="flex items-center gap-1.5">
+                              <span className="font-mono font-bold text-indigo-700 dark:text-indigo-300 bg-indigo-50 dark:bg-indigo-950/60 border border-indigo-200 dark:border-indigo-800/60 px-2 py-0.5 rounded text-[11px]">
+                                {getCountryIsoCode(m.country)}-{m.code}
+                              </span>
+                            </div>
+                            <div className="text-[10px] text-slate-500 dark:text-[#9D9D9D] mt-0.5">
+                              {m.country || "Việt Nam"}
+                            </div>
                           </td>
                           <td className="px-4 py-3 font-semibold text-slate-900 dark:text-white">
                             {m.name}
@@ -6823,6 +7085,7 @@ export function ProductsClient({
                                   setEditingMfr(m);
                                   setMfrName(m.name);
                                   setMfrCode(m.code);
+                                  setMfrCountry(m.country || "Việt Nam");
                                   setMfrAddress(m.address || "");
                                   setMfrPhone(m.phone || "");
                                   setMfrTaxId(m.taxId || "");
@@ -6887,7 +7150,7 @@ export function ProductsClient({
                 <h3 className="text-lg font-bold text-slate-900 dark:text-white flex items-center gap-2">
                   <Pencil className="h-5 w-5 text-slate-900 dark:text-white" /> Sửa Dòng Sản Phẩm & SKU
                 </h3>
-                <p className="text-xs text-slate-500 dark:text-[#9D9D9D] font-mono">Mã gốc: {editingGroup.baseSku}xxxx</p>
+                <p className="text-xs text-slate-500 dark:text-[#9D9D9D] font-mono">Mã SKU: {editingGroup.baseSku}</p>
               </div>
               <button onClick={() => setEditingGroup(null)} className="text-slate-400 hover:text-slate-600 dark:hover:text-white">
                 <X className="h-5 w-5" />
@@ -7359,7 +7622,7 @@ export function ProductsClient({
                     const groupTitle = editingGroup.colorName ? `${editingGroup.name} - ${editingGroup.tier1ShortLabel} ${editingGroup.colorName}` : editingGroup.name;
                     const ok = await confirm({
                       title: `Xác nhận xóa cụm sản phẩm?`,
-                      description: `Bạn có chắc muốn xóa vĩnh viễn cụm sản phẩm "${groupTitle}" (Mã gốc: ${editingGroup.baseSku}xx) cùng toàn bộ ${editingGroup.variants.length} biến thể của cụm này?`,
+                      description: `Bạn có chắc muốn xóa vĩnh viễn cụm sản phẩm "${groupTitle}" (Mã SKU: ${editingGroup.baseSku}) cùng toàn bộ ${editingGroup.variants.length} biến thể của cụm này?`,
                       confirmLabel: "Xóa toàn bộ",
                       cancelLabel: "Hủy",
                       tone: "destructive",
@@ -7800,9 +8063,10 @@ export function ProductsClient({
         </div>
       )}
 
-      {/* Modal In Tem May Mặc Bán Hàng */}
+      {/* Modal In Tem May Mặc Bán Hàng (3 Mã chuẩn: SKU + Barcode cố định + Mã Lô/PO xuất xứ) */}
       <ProductTagPrintModal
         product={selectedBarcodeProduct}
+        batches={selectedBarcodeProductBatches}
         isOpen={!!selectedBarcodeProduct}
         onClose={() => setSelectedBarcodeProduct(null)}
         onPrinted={async (productId) => {

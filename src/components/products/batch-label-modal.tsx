@@ -5,6 +5,7 @@ import { createPortal } from "react-dom";
 import { X, Printer, AlertTriangle } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { formatThousandDots, parseThousandDots } from "@/lib/utils";
+import { getCountryIsoCode } from "@/lib/sku-engine";
 
 export type BatchLabelConfig = {
   widthMm: number;
@@ -25,6 +26,7 @@ export type FactoryOrderForLabel = {
   expectedDate: string;
   receivedDate?: string | null;
   manufacturerName: string;
+  manufacturer?: { code?: string | null; country?: string | null } | null;
   productName: string;
   sku?: string | null;
   colorName?: string | null;
@@ -272,6 +274,7 @@ export function BatchLabelPrintModal({ po, isOpen, onClose }: Props) {
             {config.showManufacturer && (
               <div className="truncate font-semibold text-slate-900">
                 NSX: {item.manufacturerName}
+                {po.manufacturer?.country ? ` (${getCountryIsoCode(po.manufacturer.country)})` : ""}
               </div>
             )}
             <div className="flex items-center justify-between font-mono font-bold text-[7px]">

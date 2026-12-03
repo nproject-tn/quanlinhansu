@@ -4,10 +4,10 @@ import { requireAuth } from "@/lib/api-auth";
 import {
   getColorCode,
   getSizeCode,
-  generateSku,
-  generateDynamicSku,
+  generateAdidasSku,
+  generateFixedRetailBarcode,
+  isAdidasStyleSku,
   getClassificationOptionCode,
-  generateEan8Barcode,
   generateBrandCode,
 } from "@/lib/sku-engine";
 
@@ -169,31 +169,8 @@ export async function PUT(request: Request) {
       }
     }
 
-    // Manufacturer code for barcodes
-    let mCode = "000";
-    if (manufacturerId) {
-      const m = await prisma.manufacturer.findUnique({ where: { id: manufacturerId } });
-      if (m) mCode = m.code;
-    }
-
-    // If manufacturer changed, recalculate barcodes for all existing variants
-    if (manufacturerId !== undefined) {
-      const productsToUpdate = await prisma.product.findMany({
-        where: { companyId, categoryId, subcategoryId, itemCode },
-      });
-
-      for (const prod of productsToUpdate) {
-        const pCode = prod.barcode.length >= 7 ? prod.barcode.slice(3, 7) : "0001";
-        const newBarcode = generateEan8Barcode(mCode, pCode);
-        await prisma.product.update({
-          where: { id: prod.id },
-          data: {
-            barcode: newBarcode,
-            barcodeNeedsReprint: true,
-          },
-        });
-      }
-    }
+    // Retail barcodes remain fixed per variant regardless of manufacturer changes.
+    // Manufacturer & Origin are tracked independently via FactoryOrder Batch/Origin Codes ([Country]-[MfrCode]-[Seq]).
 
     // 2. Handle adding NEW colors and sizes dynamically
     let newCreatedCount = 0;
@@ -201,6 +178,17 @@ export async function PUT(request: Request) {
       const existingVariants = await prisma.product.findMany({
         where: { companyId, categoryId, subcategoryId, itemCode },
       });
+
+      const allCompanyProducts = await prisma.product.findMany({
+        where: { companyId },
+        select: { sku: true, barcode: true },
+      });
+      const usedSkus = new Set(allCompanyProducts.map((p) => p.sku.trim().toUpperCase()));
+      const usedBarcodes = new Set(allCompanyProducts.map((p) => p.barcode.trim()));
+
+      // Prefer reusing the cluster's existing 2-letter Adidas prefix if present
+      const existingAdidasSample = existingVariants.find((v) => isAdidasStyleSku(v.sku));
+      const preferredPrefix = existingAdidasSample ? existingAdidasSample.sku.slice(0, 2).toUpperCase() : undefined;
 
       const existingSet = new Set(
         existingVariants.map((v) => `${(v.colorName || "").trim().toLowerCase()}|${(v.sizeName || "").trim().toLowerCase()}`)
@@ -223,7 +211,6 @@ export async function PUT(request: Request) {
       const finalColors = parsedColors.length > 0 ? parsedColors : [""];
       const finalSizes = parsedSizes.length > 0 ? parsedSizes : [""];
 
-      let currentTotalCount = await prisma.product.count({ where: { companyId } });
       const finalName = name && name.trim() ? name.trim() : existingVariants[0]?.name || "Sản phẩm";
       const finalUnit = unit && unit.trim() ? unit.trim() : existingVariants[0]?.unit || "Cái";
       const finalCostPrice = costPrice !== undefined ? (parseFloat(costPrice) || 0) : (existingVariants[0]?.costPrice || 0);
@@ -249,9 +236,6 @@ export async function PUT(request: Request) {
           const sName = finalSizes[sIdx];
           const key = `${cName.trim().toLowerCase()}|${sName.trim().toLowerCase()}`;
           if (!existingSet.has(key)) {
-            currentTotalCount++;
-            const productCode = String(currentTotalCount).padStart(4, "0");
-
             // Check if any existing variant already has this colorName or sizeName to reuse its code
             const matchedColorVariant = existingVariants.find(
               (v) => (v.colorName || "").trim().toLowerCase() === cName.trim().toLowerCase() && v.colorCode
@@ -274,30 +258,27 @@ export async function PUT(request: Request) {
                 : getSizeCode(sName);
             }
 
-            let sku = "";
             let newClassificationAttrs: any = undefined;
-
             if (sampleAttrs) {
               if (sName) {
                 newClassificationAttrs = [
                   { groupName: tier1GroupName, optionName: cName, code: cCode },
                   { groupName: tier2GroupName, optionName: sName, code: sCode },
                 ];
-                sku = generateDynamicSku(category.codeLetter, subcategory.codeLetter, itemCode, [cCode, sCode]);
               } else if (cName) {
                 newClassificationAttrs = [
                   { groupName: tier1GroupName, optionName: cName, code: cCode },
                 ];
-                sku = generateDynamicSku(category.codeLetter, subcategory.codeLetter, itemCode, [cCode]);
               } else {
                 newClassificationAttrs = [];
-                sku = generateDynamicSku(category.codeLetter, subcategory.codeLetter, itemCode, []);
               }
-            } else {
-              sku = generateSku(category.codeLetter, subcategory.codeLetter, itemCode, cCode, sCode);
             }
 
-            const barcode = generateEan8Barcode(mCode, productCode);
+            // Always assign a clean 6-char Adidas-style SKU & fixed retail EAN-8 Barcode
+            const sku = generateAdidasSku(usedSkus, preferredPrefix);
+            usedSkus.add(sku);
+            const barcode = generateFixedRetailBarcode(usedBarcodes);
+            usedBarcodes.add(barcode);
 
             await prisma.product.create({
               data: {

@@ -468,15 +468,16 @@
   * Nút **`Quản lý NSX`**: Mở popup quản lý danh sách xưởng may/nhà cung ứng.
   * Nút **`+ Tạo đơn đặt NSX`**: Mở popup tạo phiếu đặt xưởng PO với nhiều sản phẩm & biến thể cùng lúc.
 * **Quy trình Vòng đời Đơn đặt xưởng & Lô hàng**:
-  1. **Khởi tạo đơn (PO Creation)**: Chọn NSX, Ngày đặt hàng (OD), Ngày hẹn giao (ED), thêm danh sách sản phẩm, chọn màu, size, số lượng đặt -> Hệ thống sinh mã PO và các mã Lô hàng (`batchCode`).
-  2. **Theo dõi Sản xuất**: Hiển thị cảnh báo màu đỏ nếu ngày hiện tại vượt quá ngày hẹn giao (Overdue).
+  1. **Khởi tạo đơn (PO Creation)**: Chọn NSX (đã khai báo Quốc gia / Xuất xứ và Mã NSX 3 số), Ngày đặt hàng (OD), Ngày hẹn giao (ED), thêm danh sách sản phẩm & biến thể, nhập số lượng đặt -> Hệ thống tự động sinh Mã PO (`PO-YYYYMMDD-XXX`) và **Mã Lô / Xuất xứ (`batchCode`)** theo chuẩn **`[Mã Quốc Gia ISO]-[Mã NSX]-[Đợt]`** (VD: `CN-893-01`, `VN-412-02`, `JP-015-03`) thông qua `generateOriginBatchCode` trong `sku-engine.ts`, đồng thời hiển thị xem trước trực tiếp Mã Lô ngay trong form tạo đơn.
+  2. **Theo dõi Sản xuất**: Hiển thị Mã Lô/Xuất xứ kèm huy hiệu Quốc gia ISO (`VN`, `CN`, `JP`, `KR`, `TH`, `US`...), Mã PO, tên NSX + Xuất xứ và cảnh báo màu đỏ nếu ngày hiện tại vượt quá ngày hẹn giao (Overdue).
   3. **Kiểm tra Chất lượng (QC Flow)**:
      * Nhập số lượng đạt (QC Pass) -> Tự động cộng vào tồn kho sản phẩm.
      * Nhập số lượng lỗi (QC Defect) -> Hệ thống tự động tách dòng thành lô hàng lỗi trả xưởng (`PARTIAL_RETURN` / `REJECTED_RETURN`) kèm lý do lỗi để xử lý công nợ với xưởng.
-  4. **In Tem Nhãn Thùng / Lô hàng**:
-     * In tem Barcode EAN-8 chuẩn kèm thông tin PO, Mã Lô, Tên sản phẩm, Màu, Size, Số lượng để dán lên thùng hàng khi nhập kho.
+  4. **In Tem Nhãn Thùng / Lô hàng (`BatchLabelPrintModal`)**:
+     * In tem Code 128B (`[SKU]-[Mã Lô/Xuất xứ]`, VD: `KG2927-CN-893-01`) kèm thông tin Tên sản phẩm, Biến thể, NSX (có mã Quốc gia ISO), Ngày đặt/Ngày nhập để dán lên thùng hàng khi nhập kho.
 * **Quản lý Nhà sản xuất (NSX)**:
-  * Quản lý danh sách xưởng may: Mã 3 chữ số EAN-8 (ví dụ: `893`), Tên xưởng, SĐT, Mã số thuế, Địa chỉ xưởng.
+  * Quản lý danh sách xưởng may / nhà cung ứng: **Mã NSX 3 chữ số** (VD: `893`), **Quốc gia / Xuất xứ (`country`)** kèm chip chọn nhanh (`Việt Nam`, `Trung Quốc`, `Nhật Bản`, `Hàn Quốc`, `Thái Lan`, `Mỹ`) tự động quy đổi mã ISO 2 chữ (`VN`, `CN`, `JP`, `KR`, `TH`, `US` qua `getCountryIsoCode`), Tên xưởng, SĐT, Mã số thuế, Địa chỉ xưởng.
+  * Mã NSX & Quốc gia dùng để ghép **Mã Lô/Xuất xứ (`CN-893-01`)** ở mục Nhập hàng & Tồn kho; **hoàn toàn độc lập** với Barcode bán lẻ (sửa NSX hoặc đổi xưởng gia công **không bao giờ** làm đổi Barcode bán lẻ của sản phẩm).
   * Hỗ trợ Thêm, Sửa, Xóa (tự động gỡ liên kết an toàn).
 
 ### 9.2. Tab 2: Sản phẩm (Dòng sản phẩm & Biến thể SKU) - `?tab=products`
@@ -487,21 +488,24 @@
   * Dữ liệu chủng loại / chất liệu / thương hiệu tự động đồng bộ và lưu trữ vào CSDL.
 * **Quy tắc tạo sản phẩm**:
   * Không gán Nhà sản xuất ở bước tạo sản phẩm (NSX chỉ được gán khi tạo Đơn đặt xưởng PO ở Tab Nhập hàng).
-* **Thuật toán Sinh mã SKU Động Đa Tầng (Dynamic 4 – 10 Ký tự) (`sku-engine.ts`)**:
-  * **Cấu trúc linh hoạt theo số lượng nhóm phân loại (0 đến 3 nhóm)**:
-    * **Mã gốc sản phẩm (Base SKU - 4 ký tự)**: `[Ký tự Chủng loại (1)][Ký tự Chất liệu/Nguyên liệu (1)][2 ký tự Mã Dòng SP (ItemCode 01..99, mở rộng Alphanumeric A0..ZZ - dung lượng 1.296 mẫu/chủng loại)]`.
-    * **0 nhóm phân loại (Sản phẩm đơn, không biến thể)**: Mã SKU = **4 ký tự** (VD: `AD01`).
-    * **1 nhóm phân loại (VD: Màu sắc)**: Mã SKU = 4 + 2 = **6 ký tự** (VD: `AD0101`, `AD0102`).
-    * **2 nhóm phân loại (VD: Màu sắc + Size)**: Mã SKU = 4 + 2 + 2 = **8 ký tự** (VD: `AD010102`, `AD010203`).
-    * **3 nhóm phân loại (VD: Màu sắc + Size + Chất liệu)**: Mã SKU = 4 + 2 + 2 + 2 = **10 ký tự** (VD: `AD01010201`).
+* **Thuật toán Sinh mã SKU Chuẩn Adidas 6 Ký Tự (Ngẫu nhiên Không Hậu Tố - `sku-engine.ts`)**:
+  * **Cấu trúc tinh gọn chuẩn 6 ký tự (`[2 Chữ cái][4 Chữ số]`, VD: `KG2927`, `HT4812`)**:
+    * Sử dụng 24 chữ cái in hoa sắc nét (`ABCDEFGHJKLMNPQRSTUVWXYZ`, loại bỏ `I` và `O` để tránh nhầm với `1` và `0`) kết hợp 4 chữ số `0000–9999` $\rightarrow$ **Dung lượng 5.760.000 mã SKU duy nhất**, loại bỏ hoàn toàn giới hạn cũ theo chủng loại/chất liệu.
+    * **Tách biệt hoàn toàn (Decoupled)**: Mã SKU chỉ làm định danh sản phẩm/biến thể, **không** nhúng Chủng loại, Chất liệu, Nhà sản xuất hay Xuất xứ vào trong mã.
+    * **Không dùng hậu tố phụ (No Variant Suffix)**: Mỗi sản phẩm đơn hoặc mỗi biến thể nhận trực tiếp 1 mã 6 ký tự duy nhất liên tiếp trong cùng khối ngẫu nhiên (`KG2927`, `KG2928`, ...) thông qua `generateAdidasSkus`, giữ trọn vẹn `@@unique([companyId, sku])` cho CSDL, POS, Đơn xưởng PO và đồng bộ Excel Shopee/TikTok. Hỗ trợ nút **`Đổi mã`** trong modal thêm mới để sinh bộ mã ngẫu nhiên mới mà không bị nhấp nháy khi nhập liệu, đồng thời gửi `previewSkus` lên `POST /api/products` để mã lưu vào CSDL khớp 100% bản xem trước.
+    * **Tương thích ngược (Backward-Compatible)**: Toàn bộ sản phẩm cũ (SKU 8 ký tự như `BR011201`) vẫn giữ nguyên cấu trúc không bị xáo trộn; hàm `formatClusterSkuDisplay` tự động hiển thị dạng `KG2927` / `KG2927 – KG2928` cho sản phẩm mới và `BR0112xx` cho dữ liệu cũ.
   * **Cơ chế Phân loại Động & Khởi tạo Sạch tại Modal Thêm Sản phẩm**:
     * **Khởi tạo trống hoàn toàn**: Không nạp bất kỳ nhóm phân loại mẫu hay chip mẫu nào (như Đen, Trắng, S, M, L...). Mỗi khi mở modal thêm sản phẩm mới, danh sách phân loại luôn bắt đầu trống để người dùng tự do nhập theo đặc thù sản phẩm.
     * Cho phép thêm **tối đa 3 nhóm phân loại** (người dùng tự đặt tên nhóm như Màu sắc, Kích thước, Chất liệu, Dung tích, Hương vị...).
     * **Không giới hạn** số lượng phân loại con trong từng nhóm. Nhập đến đâu sinh chip trực tiếp đến đó kèm nút sửa và xóa nhanh.
-    * Tự động tính toán ma trận tổ hợp (Cartesian Product) $N_1 \times N_2 \times N_3$ và hiển thị Bảng xem trước biến thể SKU kèm độ dài (4 – 10 ký tự) và Barcode theo thời gian thực.
-  * **Mã gốc gom cụm theo Màu (Base SKU)**: Lấy 6 ký tự đầu (`VX0106` + `xx`) để phân tách các màu thành từng cụm dòng độc lập trên bảng danh sách.
-* **Thuật toán Sinh mã Barcode EAN-8**:
-  * Cấu trúc: `[3 số Mã NSX/Prefix][4 số Thứ tự Sản phẩm][1 số Checksum EAN-8]`.
+    * Tự động tính toán ma trận tổ hợp (Cartesian Product) $N_1 \times N_2 \times N_3$ và hiển thị Bảng xem trước biến thể SKU (6 ký tự chuẩn, không hậu tố) kèm Barcode bán lẻ cố định theo thời gian thực.
+  * **Mã gom cụm dòng sản phẩm (`itemCode`)**: Các biến thể tạo chung trong cùng dòng sản phẩm dùng chung `itemCode` (bằng SKU đầu tiên của dòng) để gom nhóm theo Nhóm phân loại 1 trên bảng Sản phẩm & Tồn kho, hiển thị ngắn gọn dạng `KG2927` hoặc `KG2927 – KG2928`.
+* **Thuật toán Sinh mã Barcode Bán Lẻ Cố Định EAN-8 (`generateFixedRetailBarcode`) & Tem Bán Hàng Chuẩn 3 Mã (`ProductTagPrintModal`)**:
+  * **Barcode bán lẻ cố định (Decoupled from Manufacturer)**: Cấu trúc chuẩn nội bộ GS1 đầu `2`: `[2][6 chữ số duy nhất][1 chữ số Checksum EAN-8]` (VD: `20481925`, dung lượng 1.000.000 mã/công ty). Mỗi biến thể giữ **1 mã Barcode bán lẻ cố định vĩnh viễn** — thay đổi Nhà sản xuất, nguồn cung hay xuất xứ lô nhập **không bao giờ** làm thay đổi Barcode bán lẻ (không sinh thêm ô mã vạch phụ).
+  * **Tem bán hàng chuẩn 3 mã phong cách Adidas (`ProductTagPrintModal`)**: Hiển thị đồng thời **3 loại mã** trên tem treo bán lẻ (3.5×6.0cm mặc định, tùy chỉnh linh hoạt):
+    1. **Mã SKU** (6 ký tự, không hậu tố, VD: `KG2927`).
+    2. **Mã vạch Barcode bán lẻ cố định** (EAN-8 8 số, VD: `20481925`).
+    3. **Mã Lô / PO Xuất xứ** (VD: `PO: CN-893-01` — chọn trực tiếp từ danh sách các đơn nhập/lô hàng liên kết với SKU đó hoặc nhập tay; tự động đồng bộ dòng `MADE IN ...` theo Quốc gia của lô hàng được chọn).
 * **Cơ chế Thiết lập Giá Khi Tạo/Sửa Sản Phẩm & Định Giá Tự Động Các Kênh Từ Giá Nhập Dự Kiến**:
   * Modal **"Thêm sản phẩm mới" (`showAddModal`)**, **"Sửa dòng sản phẩm" (`editingGroup`)** và **"Sửa biến thể" (`editingVariant`)**:
     * **Chế độ 1: ✍️ Tự nhập giá ngay (`MANUAL`)**:
@@ -531,7 +535,7 @@
       3. Trên bảng danh sách ở Tab Sản phẩm, hiển thị huy hiệu cảnh báo màu đỏ bên dưới cột Giá nhập (`⚠️ +X% (Dự kiến: ...đ)`) và làm nổi bật nút cập nhật giá mới cho đến khi người dùng xác nhận áp dụng.
 * **Quản lý Dòng sản phẩm & Cụm Phân loại Động (Grouped by Tier 1 Classification Cluster)**:
   * Khi tạo một sản phẩm có nhiều lựa chọn ở Nhóm phân loại 1 (VD: 3 màu Vàng, Trắng, Đen hoặc các Nhân vật khác nhau), hệ thống tự động tách thành **các cụm dòng độc lập** tương ứng.
-  * Tất cả các biến thể trong cùng một cụm có **trùng 6 ký tự đầu** (VD: cụm `VX0106xx`, `VX0101xx`).
+  * Các biến thể trong cùng một cụm được gom theo `itemCode` + Nhóm phân loại 1, hiển thị mã cụm qua `formatClusterSkuDisplay` (`KG2927 – KG2928` cho chuẩn 6 ký tự mới, hoặc `BR0112xx` cho dữ liệu cũ).
   * **Hiển thị Nhãn Phân Loại Động (`Dynamic Classification Tier Labels`)**:
     * Hệ thống tự động trích xuất tên nhóm phân loại từ `classificationAttributes` của sản phẩm (`tier1Label`, `tier2Label`) thông qua hàm `getProductTierLabels` để hiển thị động thay vì cố định chữ "Màu sắc" và "Size".
     * Ví dụ khi người dùng đặt tên Nhóm 1 là **Nhân vật** và Nhóm 2 là **Tình trạng**:
@@ -554,10 +558,11 @@
 ### 9.3. Tab 3: Tồn kho (Live Inventory & Sổ kho) - `?tab=inventory`
 * **Mục đích**: Kiểm soát số lượng hàng tồn kho thực tế của từng mã SKU và theo dõi hàng sắp về từ các đơn xưởng PO.
 * **Quy chuẩn hiển thị đồng bộ với Tab Sản phẩm**:
-  * **Hình ảnh đại diện sản phẩm**: Hiển thị ảnh sắc nét theo từng cụm màu/sản phẩm ở cột đầu tiên.
-  * **Phân cụm theo Màu sắc**: Gom nhóm và phân tách theo từng cụm màu của sản phẩm (trùng 6 ký tự đầu `[BaseSKU]xx`).
-  * **Mã gốc (SKU)**: Hiển thị dạng `[BaseSKU]xx` (VD: `VX0106xx`, `VX0101xx`).
-  * **Bảng chi tiết biến thể con (Accordion)**: Liệt kê chi tiết từng size với SKU 8 ký tự chính xác, mã vạch EAN-8, số lượng tồn kho thực tế, số lượng sắp về hàng, và trạng thái kho.
+  * **Hình ảnh đại diện sản phẩm**: Hiển thị ảnh sắc nét theo từng cụm sản phẩm ở cột đầu tiên.
+  * **Phân cụm theo Nhóm phân loại 1**: Gom nhóm theo `itemCode` + Nhóm phân loại 1 (VD: Màu sắc / Nhân vật).
+  * **Mã SKU Cụm**: Hiển thị qua `formatClusterSkuDisplay` (`KG2927` / `KG2927 – KG2928` cho SKU 6 ký tự mới; `BR0112xx` cho SKU cũ).
+  * **Bảng chi tiết biến thể con (Accordion)**: Liệt kê chi tiết từng biến thể với SKU 6 ký tự, mã vạch bán lẻ cố định EAN-8, số lượng tồn kho thực tế, số lượng sắp về hàng, trạng thái kho và nút **`Chi tiết Lô`**.
+  * **Hộp thoại Chi tiết Lô Hàng & Xuất Xứ (Inventory Lookup Drawer)**: Hiển thị đầy đủ lịch sử các lô hàng nhập vào kho của SKU kèm **Mã Lô/Xuất xứ (`CN-893-01`)**, Mã PO, Nhà sản xuất & Quốc gia xuất xứ, Ngày đặt (OD), Ngày nhập (RC), số lượng và trạng thái từng lô.
 * **Cơ chế cập nhật tự động**:
   * Tự động cộng dồn số lượng thực nhận sau khi hoàn tất kiểm tra QC (QC Pass) từ Tab Nhập hàng.
   * Cảnh báo tồn kho dưới mức an toàn (`minStock` $\le 5$ hoặc hết hàng $= 0$).
@@ -612,7 +617,7 @@
   * Cấu trúc: Bắt đầu bằng dấu `/`, tiếp theo là 1 chữ cái in hoa ngẫu nhiên (`A-Z`) và 2 chữ số ngẫu nhiên (`00-99`) (ví dụ: `/A01`, `/B42`, `/T26`, `/X99`).
   * Đảm bảo duy nhất không trùng lặp trong doanh nghiệp. Hỗ trợ nút "Đổi mã" (re-roll) sinh ngẫu nhiên mã khác.
   * **Đột phá UX tìm kiếm**: Khi người dùng gõ `/` vào ô tìm kiếm, hệ thống nhận diện ngay là đang tìm kiếm theo Bộ sưu tập/Mùa vụ và hiển thị tất cả sản phẩm thuộc BST mà không trùng lẫn với mã SKU sản phẩm. Khi gõ mã cụ thể (ví dụ `/A01`) hoặc tên BST, hệ thống lọc tức thì chính xác các sản phẩm tương ứng.
-* **Độc lập với mã SKU**: Không ghép mã BST vào mã SKU của sản phẩm (giữ nguyên cấu trúc mã SKU 8 ký tự).
+* **Độc lập với mã SKU**: Không ghép mã BST vào mã SKU của sản phẩm (giữ nguyên cấu trúc mã SKU 6 ký tự chuẩn Adidas).
 * **Phạm vi áp dụng & Tương tác**:
   * **Modal "Thêm sản phẩm mới"**: Chọn BST từ dropdown hoặc bấm `+ Thêm mới BST` để tạo nhanh với mã tự sinh; cho phép Sửa (Pencil) và Xóa (Trash2) BST trực tiếp trong dropdown.
   * **Modal "Chỉnh sửa cụm" & "Chỉnh sửa biến thể"**: Bổ sung trường chọn BST để gán hoặc thay đổi BST cho toàn bộ cụm sản phẩm hoặc từng biến thể.
@@ -683,11 +688,11 @@
       * Hệ thống tự động tính ra **Chi phí cố định phân bổ trên từng sản phẩm**:
         $$F_{\text{fixed}} = \frac{\text{Tổng chi phí cố định hàng tháng}}{\text{Sản lượng bán dự kiến hàng tháng}}$$
         *(Ví dụ: 30.000.000đ chi phí / 1.000 sản phẩm = +30.000đ/cái)*.
-  * **Bước 2: Bóc tách Chi phí & Định Giá Gợi Ý Tự Động Theo Từng Cụm Sản Phẩm (Mã 5 Ký Tự Đầu) Khi Đặt Xưởng (Tab Nhập hàng)**:
+  * **Bước 2: Bóc tách Chi phí & Định Giá Gợi Ý Tự Động Theo Từng Cụm Dòng Sản Phẩm Khi Đặt Xưởng (Tab Nhập hàng)**:
     * Khi bấm **"+ Tạo đơn đặt xưởng" (`showAddPoModal`)**:
-      * **1. Cơ chế Phân cụm Sản phẩm Tự động theo Mã 5 ký tự đầu**:
-        * Mỗi cụm đại diện cho 1 sản phẩm chính (cùng 5 ký tự đầu của SKU, ví dụ cụm `IX600` cho tất cả biến thể của sản phẩm *Dak red*).
-        * Khi người dùng thêm dòng biến thể mới và nhập/chọn một mã SKU có 5 ký tự đầu khác (hoặc sản phẩm khác), hệ thống **tự động tách thành một cụm sản phẩm riêng biệt**.
+      * **1. Cơ chế Phân cụm Sản phẩm Tự động theo Dòng sản phẩm (`itemCode`)**:
+        * Mỗi cụm đại diện cho 1 dòng sản phẩm chính (gom tự động theo `itemCode` + Loại/Chủng loại sản phẩm đã chọn, fallback về 5 ký tự đầu cho mã nhập tay chưa liên kết).
+        * Khi người dùng thêm dòng biến thể thuộc sản phẩm khác, hệ thống **tự động tách thành một cụm sản phẩm riêng biệt**.
         * Cho phép thêm nhiều biến thể vào cùng một cụm thông qua nút **`[+ Thêm biến thể SKU]`** hoặc tạo sản phẩm mới thông qua **`[+ Thêm sản phẩm mới vào đơn]`**.
       * **2. Tối ưu Giao diện Bảng Biến Thể & Định Dạng Tone Xám Trung Tính (Neutral Charcoal UI)**:
         * Khi chọn sản phẩm từ danh mục, hệ thống tự động nhận diện Màu sắc và Kích thước, hiển thị dạng badge gọn gàng (`Màu: Vàng`, `Size: L`), loại bỏ hoàn toàn các ô input nhập liệu màu/size rườm rà.
