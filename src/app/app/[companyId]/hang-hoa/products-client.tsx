@@ -3077,7 +3077,7 @@ export function ProductsClient({
 
     const isOk = await confirm({
       title: "Chuẩn hóa đồng loạt mã SKU 6 ký tự & Barcode cố định?",
-      description: `Hệ thống sẽ tự động chuẩn hóa ${legacyMigrationStats.clusterCount} dòng sản phẩm (${legacyMigrationStats.variantCount} biến thể) sang chuẩn quốc tế (Adidas): mỗi dòng sản phẩm / nhân vật dùng chung ĐÚNG 1 mã SKU 6 ký tự (VD: CX1185), các biến thể phụ (Newseal/Unseal, Size...) phân biệt bằng Barcode bán lẻ EAN-8 cố định riêng. Các Barcode hợp lệ được giữ nguyên và toàn bộ phiếu nhập hàng (PO) liên quan sẽ tự động đồng bộ mã SKU mới mà không ảnh hưởng tồn kho.`,
+      description: `Hệ thống sẽ tự động chuẩn hóa ${legacyMigrationStats.clusterCount} dòng sản phẩm (${legacyMigrationStats.variantCount} biến thể) sang chuẩn quốc tế: mỗi dòng sản phẩm / nhân vật dùng chung ĐÚNG 1 mã SKU 6 ký tự (VD: CX1185), các biến thể phụ (Newseal/Unseal, Size...) phân biệt bằng Barcode bán lẻ EAN-8 cố định riêng. Các Barcode hợp lệ được giữ nguyên và toàn bộ phiếu nhập hàng (PO) liên quan sẽ tự động đồng bộ mã SKU mới mà không ảnh hưởng tồn kho.`,
       confirmLabel: "Chuẩn hóa ngay",
       cancelLabel: "Để sau",
     });
