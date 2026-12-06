@@ -230,15 +230,35 @@ export async function PUT(request: Request) {
       const tier1GroupName = sampleAttrs?.[0]?.groupName || "Màu sắc";
       const tier2GroupName = sampleAttrs?.[1]?.groupName || "Size";
 
+      const newColorSkuMap = new Map<string, string>();
+
       for (let cIdx = 0; cIdx < finalColors.length; cIdx++) {
         const cName = finalColors[cIdx];
+        const cNorm = cName.trim().toLowerCase();
+        const existingColorVariant = existingVariants.find(
+          (v) => (v.colorName || "").trim().toLowerCase() === cNorm
+        );
+
+        // Adidas Standard: All sizes/conditions under the SAME Tier-1 option share 1 single 6-char SKU
+        // and are differentiated by their unique EAN-8 Barcode!
+        let clusterSkuForColor =
+          existingColorVariant && isAdidasStyleSku(existingColorVariant.sku)
+            ? existingColorVariant.sku
+            : newColorSkuMap.get(cNorm);
+
+        if (!clusterSkuForColor) {
+          clusterSkuForColor = generateAdidasSku(usedSkus, preferredPrefix);
+          usedSkus.add(clusterSkuForColor);
+          newColorSkuMap.set(cNorm, clusterSkuForColor);
+        }
+
         for (let sIdx = 0; sIdx < finalSizes.length; sIdx++) {
           const sName = finalSizes[sIdx];
-          const key = `${cName.trim().toLowerCase()}|${sName.trim().toLowerCase()}`;
+          const key = `${cNorm}|${sName.trim().toLowerCase()}`;
           if (!existingSet.has(key)) {
             // Check if any existing variant already has this colorName or sizeName to reuse its code
             const matchedColorVariant = existingVariants.find(
-              (v) => (v.colorName || "").trim().toLowerCase() === cName.trim().toLowerCase() && v.colorCode
+              (v) => (v.colorName || "").trim().toLowerCase() === cNorm && v.colorCode
             );
             const matchedSizeVariant = existingVariants.find(
               (v) => (v.sizeName || "").trim().toLowerCase() === sName.trim().toLowerCase() && v.sizeCode
@@ -274,9 +294,8 @@ export async function PUT(request: Request) {
               }
             }
 
-            // Always assign a clean 6-char Adidas-style SKU & fixed retail EAN-8 Barcode
-            const sku = generateAdidasSku(usedSkus, preferredPrefix);
-            usedSkus.add(sku);
+            // Share the cluster's single 6-char SKU; differentiate each sub-variant by unique fixed EAN-8 Barcode!
+            const sku = clusterSkuForColor;
             const barcode = generateFixedRetailBarcode(usedBarcodes);
             usedBarcodes.add(barcode);
 

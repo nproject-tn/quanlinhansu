@@ -252,15 +252,28 @@ export async function createOrder(input: CreateOrderInput) {
             console.warn(`Could not update stock for product ${item.productId}:`, err);
           });
         } else if (item.sku) {
-          // If productId not given directly, search by companyId + sku
-          const product = await tx.product.findUnique({
-            where: {
-              companyId_sku: {
+          // If productId not given directly, try unique Barcode first (in case seller/scanner passed EAN-8), then fallback to SKU
+          const cleanCode = item.sku.trim();
+          let product = /^\d{8}$/.test(cleanCode)
+            ? await tx.product.findUnique({
+                where: {
+                  companyId_barcode: {
+                    companyId,
+                    barcode: cleanCode,
+                  },
+                },
+              })
+            : null;
+          if (!product) {
+            product = await tx.product.findFirst({
+              where: {
                 companyId,
-                sku: item.sku,
+                sku: cleanCode,
+                isArchived: false,
               },
-            },
-          });
+              orderBy: { createdAt: "asc" },
+            });
+          }
           if (product) {
             await tx.product.update({
               where: { id: product.id },

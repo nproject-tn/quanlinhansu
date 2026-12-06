@@ -6,6 +6,8 @@ import {
   getColorCode,
   getSizeCode,
   indexToLetter,
+  isAdidasStyleSku,
+  isSubVariantGroupName,
   isValidRetailBarcode,
 } from "@/lib/sku-engine";
 import { logActivity } from "@/lib/activity-logger";
@@ -88,6 +90,49 @@ export async function GET() {
       for (const u of updates) {
         products[u.index].barcode = u.barcode;
         products[u.index].barcodeNeedsReprint = false;
+      }
+    }
+
+    // Auto-unify modern 6-char Adidas clusters where sub-variants (e.g. Unseal & Newseal of the same character)
+    // accidentally got separate SKUs previously -> unify to 1 single 6-char SKU per cluster, differentiated by unique EAN-8 Barcode!
+    const clusterIndices = new Map<string, number[]>();
+    for (let i = 0; i < products.length; i++) {
+      const p = products[i];
+      if (!isAdidasStyleSku(p.sku)) continue;
+      const clusterKey = `${p.categoryId}_${p.subcategoryId}_${p.itemCode || ""}_${p.colorCode || p.colorName || "default"}`;
+      const list = clusterIndices.get(clusterKey) || [];
+      list.push(i);
+      clusterIndices.set(clusterKey, list);
+    }
+
+    const skuUnifyUpdates: Array<{ id: string; index: number; sku: string }> = [];
+    for (const idxList of clusterIndices.values()) {
+      if (idxList.length <= 1) continue;
+      const distinctSkus = Array.from(new Set(idxList.map((i) => products[i].sku.trim().toUpperCase())));
+      if (distinctSkus.length <= 1) continue;
+
+      const sortedSkus = [...distinctSkus].sort();
+      const firstItemCode = (products[idxList[0]].itemCode || "").trim().toUpperCase();
+      const canonicalSku = distinctSkus.includes(firstItemCode) ? firstItemCode : sortedSkus[0];
+
+      for (const i of idxList) {
+        if (products[i].sku.trim().toUpperCase() !== canonicalSku) {
+          skuUnifyUpdates.push({ id: products[i].id, index: i, sku: canonicalSku });
+        }
+      }
+    }
+
+    if (skuUnifyUpdates.length > 0) {
+      await prisma.$transaction(
+        skuUnifyUpdates.map((u) =>
+          prisma.product.update({
+            where: { id: u.id },
+            data: { sku: u.sku },
+          })
+        )
+      );
+      for (const u of skuUnifyUpdates) {
+        products[u.index].sku = u.sku;
       }
     }
 
@@ -292,8 +337,11 @@ export async function POST(request: Request) {
       : null;
 
     if (validGroups && validGroups.length > 0) {
-      // DYNAMIC TIERS GENERATION (1 to 3 groups) - Every variant gets a pure 6-char Adidas SKU & Fixed Retail Barcode
+      // DYNAMIC TIERS GENERATION (1 to 3 groups)
+      // Adidas Standard: 1 single 6-char SKU per Product/Style-Character cluster (Tier 1),
+      // while all sub-variants (e.g., Unseal/Newseal, S/M/L) SHARE that exact 1 SKU and are differentiated by their unique EAN-8 Barcode!
       type VariantCombo = {
+        skuGroupKey: string;
         tierAttrs: Array<{ groupName: string; optionName: string; code: string }>;
         tierCodes: string[];
         colorName: string | null;
@@ -306,15 +354,17 @@ export async function POST(request: Request) {
 
       if (validGroups.length === 1) {
         const g1 = validGroups[0];
+        const isSubOnly = isSubVariantGroupName(g1.name);
         g1.options.forEach((opt1, idx1) => {
           const c1 = getClassificationOptionCode(g1.name, opt1, idx1);
           combos.push({
+            skuGroupKey: isSubOnly ? "__SHARED_SINGLE__" : opt1,
             tierAttrs: [{ groupName: g1.name, optionName: opt1, code: c1 }],
             tierCodes: [c1],
-            colorName: opt1,
-            colorCode: c1,
-            sizeName: null,
-            sizeCode: null,
+            colorName: isSubOnly ? null : opt1,
+            colorCode: isSubOnly ? null : c1,
+            sizeName: isSubOnly ? opt1 : null,
+            sizeCode: isSubOnly ? c1 : null,
           });
         });
       } else if (validGroups.length === 2) {
@@ -324,6 +374,7 @@ export async function POST(request: Request) {
           g2.options.forEach((opt2, idx2) => {
             const c2 = getClassificationOptionCode(g2.name, opt2, idx2);
             combos.push({
+              skuGroupKey: opt1,
               tierAttrs: [
                 { groupName: g1.name, optionName: opt1, code: c1 },
                 { groupName: g2.name, optionName: opt2, code: c2 },
@@ -345,6 +396,7 @@ export async function POST(request: Request) {
             g3.options.forEach((opt3, idx3) => {
               const c3 = getClassificationOptionCode(g3.name, opt3, idx3);
               combos.push({
+                skuGroupKey: opt1,
                 tierAttrs: [
                   { groupName: g1.name, optionName: opt1, code: c1 },
                   { groupName: g2.name, optionName: opt2, code: c2 },
@@ -361,24 +413,33 @@ export async function POST(request: Request) {
         });
       }
 
-      // Generate a contiguous random 6-char Adidas SKU block for this product line (honoring valid non-colliding previewSkus)
-      const fallbackBlock = generateAdidasSkus(combos.length, usedSkus);
-      const assignedSkus: string[] = combos.map((combo, idx) => {
-        const comboKey = combo.tierAttrs.map((a) => a.optionName).join(" • ");
-        const candidatePreview = previewSkus?.[comboKey]?.trim().toUpperCase();
+      // Generate 1 unique 6-char Adidas SKU per distinct skuGroupKey (Tier-1 cluster), shared by all its sub-variants!
+      const distinctGroupKeys = Array.from(new Set(combos.map((c) => c.skuGroupKey)));
+      const fallbackBlock = generateAdidasSkus(distinctGroupKeys.length, usedSkus);
+      const skuByGroupKey = new Map<string, string>();
+
+      distinctGroupKeys.forEach((gKey, gIdx) => {
+        const firstComboForGroup = combos.find((c) => c.skuGroupKey === gKey);
+        const firstComboKey = firstComboForGroup
+          ? firstComboForGroup.tierAttrs.map((a) => a.optionName).join(" • ")
+          : "";
+        const candidatePreview =
+          previewSkus?.[gKey]?.trim().toUpperCase() ||
+          (firstComboKey ? previewSkus?.[firstComboKey]?.trim().toUpperCase() : undefined);
+
+        let chosenSku: string;
         if (candidatePreview && isAdidasStyleSku(candidatePreview) && !usedSkus.has(candidatePreview)) {
-          usedSkus.add(candidatePreview);
-          return candidatePreview;
+          chosenSku = candidatePreview;
+        } else if (fallbackBlock[gIdx] && !usedSkus.has(fallbackBlock[gIdx])) {
+          chosenSku = fallbackBlock[gIdx];
+        } else {
+          chosenSku = generateAdidasSku(usedSkus);
         }
-        const fb = fallbackBlock[idx];
-        if (fb && !usedSkus.has(fb)) {
-          usedSkus.add(fb);
-          return fb;
-        }
-        const fresh = generateAdidasSku(usedSkus);
-        usedSkus.add(fresh);
-        return fresh;
+        usedSkus.add(chosenSku);
+        skuByGroupKey.set(gKey, chosenSku);
       });
+
+      const assignedSkus: string[] = combos.map((combo) => skuByGroupKey.get(combo.skuGroupKey) || generateAdidasSku(usedSkus));
 
       // Use the first generated 6-char SKU as the permanent unique itemCode for grouping this product line
       const itemCode = assignedSkus[0];
@@ -395,10 +456,10 @@ export async function POST(request: Request) {
         usedBarcodes.add(barcode);
         const vPrice =
           variantPrices && typeof variantPrices === "object"
-            ? variantPrices[sku] ||
-              variantPrices[comboKey] ||
+            ? variantPrices[comboKey] ||
               (combo.sizeName ? variantPrices[combo.sizeName] : null) ||
-              (combo.colorName ? variantPrices[combo.colorName] : null)
+              (combo.colorName ? variantPrices[combo.colorName] : null) ||
+              variantPrices[sku]
             : null;
 
         const finalVariantCost =
@@ -516,23 +577,24 @@ export async function POST(request: Request) {
       });
       createdProducts.push(product);
     } else {
-      // LEGACY FALLBACK (rawColors & rawSizes) -> Still uses 6-char Adidas SKU & Fixed Retail Barcode
+      // LEGACY FALLBACK (rawColors & rawSizes) -> 1 6-char Adidas SKU per color, shared across sizes, unique EAN-8 Barcode per variant
       const rawColors = (colorName || "").split(",").map((c: string) => c.trim()).filter(Boolean);
       const rawSizes = (sizeName || "").split(",").map((s: string) => s.trim()).filter(Boolean);
       const colors = rawColors.length > 0 ? rawColors : [""];
       const sizes = rawSizes.length > 0 ? rawSizes : [""];
 
-      const totalLegacy = colors.length * sizes.length;
-      const skuBlock = generateAdidasSkus(totalLegacy, usedSkus);
+      const skuBlock = generateAdidasSkus(colors.length, usedSkus);
       const itemCode = skuBlock[0];
-      let blockIdx = 0;
 
-      for (const cName of colors) {
+      for (let cIdx = 0; cIdx < colors.length; cIdx++) {
+        const cName = colors[cIdx];
+        const colorSku = skuBlock[cIdx] || generateAdidasSku(usedSkus);
+        usedSkus.add(colorSku);
+
         for (const sName of sizes) {
           const colorCode = getColorCode(cName);
           const sizeCode = getSizeCode(sName);
-          const sku = skuBlock[blockIdx++] || generateAdidasSku(usedSkus);
-          usedSkus.add(sku);
+          const sku = colorSku;
           const barcode = generateFixedRetailBarcode(usedBarcodes);
           usedBarcodes.add(barcode);
 

@@ -164,7 +164,14 @@ export async function POST(request: Request) {
         const targetProducts = item.productId
           ? await prisma.product.findMany({ where: { id: item.productId, companyId } })
           : item.sku && item.sku.trim()
-          ? await prisma.product.findMany({ where: { companyId, sku: item.sku.trim() } })
+          ? await prisma.product.findMany({
+              where: {
+                companyId,
+                sku: item.sku.trim(),
+                ...(item.colorName ? { colorName: item.colorName } : {}),
+                ...(item.sizeName ? { sizeName: item.sizeName } : {}),
+              },
+            })
           : [];
 
         for (const prod of targetProducts) {

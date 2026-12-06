@@ -174,34 +174,78 @@ export function generateAdidasSku(existingSkus: Iterable<string> = [], preferred
 }
 
 /**
+ * Detects whether a single classification group represents sub-variants of the SAME product
+ * (e.g., Size, Tình trạng: Unseal/Newseal, Phiên bản...) that should SHARE 1 single 6-char SKU
+ * and be differentiated by their unique EAN-8 Barcode.
+ * Conversely, visual/style groups like Màu sắc, Nhân vật, Mẫu... get 1 unique 6-char SKU per option.
+ */
+export function isSubVariantGroupName(groupName?: string | null): boolean {
+  if (!groupName || !groupName.trim()) return false;
+  const norm = groupName
+    .trim()
+    .toLowerCase()
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .replace(/đ/g, "d");
+
+  const visualKeywords = ["mau", "color", "nhan vat", "character", "kieu", "hinh", "huong", "vi"];
+  if (visualKeywords.some((kw) => norm.includes(kw))) return false;
+
+  const subVariantKeywords = [
+    "size",
+    "kich",
+    "co",
+    "tinh trang",
+    "trang thai",
+    "condition",
+    "seal",
+    "phien ban",
+    "version",
+    "dung tich",
+    "trong luong",
+    "khoi luong",
+    "loai hop",
+    "box",
+  ];
+  return subVariantKeywords.some((kw) => norm.includes(kw));
+}
+
+/**
  * Formats how a product cluster's SKU is displayed on parent rows in Products & Inventory tables.
- * - Modern 6-char Adidas SKUs: displays "KG2927" (1 variant) or "KG2927 – KG2928" (multiple variants), NO "xx".
+ * - Modern 6-char Adidas SKUs: displays "CX1185" when all variants in the cluster share 1 SKU (standard!),
+ *   or "CX1185 – CX1186" if multiple distinct 6-char SKUs exist in the same group.
  * - Legacy 8+ char SKUs sharing a 6-char prefix: preserves backward-compatible "BR0112xx".
  */
 export function formatClusterSkuDisplay(variants: Array<{ sku?: string | null }>, fallbackBaseSku?: string): string {
-  const skus = variants
-    .map((v) => (v.sku || "").trim().toUpperCase())
-    .filter(Boolean);
+  const uniqueSkus = Array.from(
+    new Set(
+      variants
+        .map((v) => (v.sku || "").trim().toUpperCase())
+        .filter(Boolean)
+    )
+  );
 
-  if (skus.length === 0) {
+  if (uniqueSkus.length === 0) {
     return fallbackBaseSku || "";
   }
 
-  const allAdidas6 = skus.every((s) => isAdidasStyleSku(s));
+  if (uniqueSkus.length === 1) {
+    return uniqueSkus[0];
+  }
+
+  const allAdidas6 = uniqueSkus.every((s) => isAdidasStyleSku(s));
   if (allAdidas6) {
-    if (skus.length === 1) return skus[0];
-    const sorted = [...skus].sort();
+    const sorted = [...uniqueSkus].sort();
     return `${sorted[0]} – ${sorted[sorted.length - 1]}`;
   }
 
   // Legacy format display
-  if (skus.length === 1) return skus[0];
-  const prefix6 = skus[0].slice(0, 6);
-  const allSharePrefix6 = skus[0].length >= 8 && skus.every((s) => s.startsWith(prefix6));
+  const prefix6 = uniqueSkus[0].slice(0, 6);
+  const allSharePrefix6 = uniqueSkus[0].length >= 8 && uniqueSkus.every((s) => s.startsWith(prefix6));
   if (allSharePrefix6) {
     return `${prefix6}xx`;
   }
-  const sorted = [...skus].sort();
+  const sorted = [...uniqueSkus].sort();
   return `${sorted[0]} – ${sorted[sorted.length - 1]}`;
 }
 

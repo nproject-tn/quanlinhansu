@@ -655,7 +655,6 @@ model Product {
   orderItems        OrderItem[]
   promotionItems    PromotionItem[]
 
-  @@unique([companyId, sku])
   @@unique([companyId, barcode])
   @@index([companyId, isArchived, name])
   @@index([companyId, sku])

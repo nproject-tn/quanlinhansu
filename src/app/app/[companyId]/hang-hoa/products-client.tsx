@@ -79,6 +79,8 @@ import {
   generateOriginBatchCode,
   getCountryIsoCode,
   isAdidasStyleSku,
+  isSubVariantGroupName,
+  isValidRetailBarcode,
   getClassificationOptionCode,
   generateEan8Barcode,
   getColorCode,
@@ -456,6 +458,47 @@ export function ProductsClient({
   }, [feeConfigsData]);
 
 
+  // Exact matcher for PO line items vs Product variants (distinguishes sub-variants sharing 1 single 6-char SKU!)
+  const doesPoItemMatchProduct = useCallback(
+    (
+      item: {
+        productId?: string | null;
+        sku?: string | null;
+        productName?: string | null;
+        colorName?: string | null;
+        sizeName?: string | null;
+      },
+      p: {
+        id: string;
+        sku: string;
+        name: string;
+        colorName?: string | null;
+        sizeName?: string | null;
+      }
+    ): boolean => {
+      if (item.productId) {
+        return item.productId === p.id;
+      }
+      if (item.sku && p.sku && item.sku.trim().toLowerCase() === p.sku.trim().toLowerCase()) {
+        const colorMatch =
+          !item.colorName || !p.colorName || item.colorName.trim().toLowerCase() === p.colorName.trim().toLowerCase();
+        const sizeMatch =
+          !item.sizeName || !p.sizeName || item.sizeName.trim().toLowerCase() === p.sizeName.trim().toLowerCase();
+        return colorMatch && sizeMatch;
+      }
+      if (item.productName && p.name) {
+        const nameMatch = item.productName.trim().toLowerCase() === p.name.trim().toLowerCase();
+        const colorMatch =
+          !item.colorName || !p.colorName || item.colorName.trim().toLowerCase() === p.colorName.trim().toLowerCase();
+        const sizeMatch =
+          !item.sizeName || !p.sizeName || item.sizeName.trim().toLowerCase() === p.sizeName.trim().toLowerCase();
+        return nameMatch && colorMatch && sizeMatch;
+      }
+      return false;
+    },
+    []
+  );
+
   const products = useMemo(() => {
     return initialProducts.map((p) => {
       let qcPassedTotal = 0;
@@ -463,44 +506,26 @@ export function ProductsClient({
         if (o.status === "COMPLETED" || o.status === "PARTIAL_RETURN") {
           if (o.items && o.items.length > 0) {
             for (const item of o.items) {
-              let isMatch = false;
-              if (p.sku && item.sku) {
-                isMatch = item.sku.trim().toLowerCase() === p.sku.trim().toLowerCase();
-              } else if (item.productName && p.name) {
-                const nameMatch = item.productName.trim().toLowerCase() === p.name.trim().toLowerCase();
-                const colorMatch = !item.colorName || !p.colorName || item.colorName.trim().toLowerCase() === p.colorName.trim().toLowerCase();
-                const sizeMatch = !item.sizeName || !p.sizeName || item.sizeName.trim().toLowerCase() === p.sizeName.trim().toLowerCase();
-                isMatch = nameMatch && colorMatch && sizeMatch;
-              }
-              if (isMatch) {
+              if (doesPoItemMatchProduct(item, p)) {
                 qcPassedTotal += item.qcPassedQuantity || 0;
               }
             }
           } else {
-            let isMatch = false;
-            if (o.sku && p.sku) {
-              isMatch = o.sku.trim().toLowerCase() === p.sku.trim().toLowerCase();
-            } else if (o.productName && p.name) {
-              const nameMatch = o.productName.trim().toLowerCase() === p.name.trim().toLowerCase();
-              const colorMatch = !o.colorName || !p.colorName || o.colorName.trim().toLowerCase() === p.colorName.trim().toLowerCase();
-              const sizeMatch = !o.sizeName || !p.sizeName || o.sizeName.trim().toLowerCase() === p.sizeName.trim().toLowerCase();
-              isMatch = nameMatch && colorMatch && sizeMatch;
-            }
-            if (isMatch) {
+            if (doesPoItemMatchProduct(o, p)) {
               qcPassedTotal += o.qcPassedQuantity || 0;
             }
           }
         }
       }
 
-      const manualOverride = localStockOverrides[p.id] || localStockOverrides[p.sku] || 0;
+      const manualOverride = localStockOverrides[p.id] || 0;
 
       return {
         ...p,
         quantity: (p.quantity || 0) + qcPassedTotal + manualOverride,
       };
     });
-  }, [initialProducts, factoryOrders, localStockOverrides]);
+  }, [initialProducts, factoryOrders, localStockOverrides, doesPoItemMatchProduct]);
 
   const [poSearch, setPoSearch] = useState("");
   const [poStatusFilter, setPoStatusFilter] = useState<string>("ALL");
@@ -921,11 +946,15 @@ export function ProductsClient({
         receivedDate: o.receivedDate || null,
         productId: o.productId || null,
         sku: o.sku || null,
+        colorName: o.colorName || null,
+        sizeName: o.sizeName || null,
         orderQuantity: o.orderQuantity,
         qcPassedQuantity: o.qcPassedQuantity,
         items: o.items?.map((it) => ({
           productId: it.productId || null,
           sku: it.sku || null,
+          colorName: it.colorName || null,
+          sizeName: it.sizeName || null,
           orderQuantity: it.orderQuantity,
           qcPassedQuantity: it.qcPassedQuantity,
         })),
@@ -1461,18 +1490,19 @@ export function ProductsClient({
 
   const filteredInventoryProducts = useMemo(() => {
     const q = inventorySearch.trim().toLowerCase();
-    // If user scanned a combined batch sticker like "PG9105-CN-893-01", extract the leading SKU token as well
-    const scannedSkuToken = q.includes("-") ? q.split("-")[0].trim() : "";
+    // If user scanned a combined batch sticker like "28779094-CN-893-01" or "CX1185-CN-893-01", extract the leading token
+    const scannedLeadingToken = q.includes("-") ? q.split("-")[0].trim() : "";
 
     return products.filter((p) => {
       const pSku = p.sku.toLowerCase();
+      const pBarcode = (p.barcode || "").toLowerCase();
       const matchSearch =
         !q ||
         p.name.toLowerCase().includes(q) ||
         pSku.includes(q) ||
-        (scannedSkuToken.length >= 4 && pSku === scannedSkuToken) ||
+        (scannedLeadingToken.length >= 4 && (pSku === scannedLeadingToken || pBarcode === scannedLeadingToken)) ||
         batchMatchedSkusForSearch.has(pSku) ||
-        (p.barcode && p.barcode.toLowerCase().includes(q)) ||
+        (pBarcode && pBarcode.includes(q)) ||
         (p.collectionName && p.collectionName.toLowerCase().includes(q)) ||
         (p.collectionCode && p.collectionCode.toLowerCase().includes(q));
 
@@ -1542,36 +1572,19 @@ export function ProductsClient({
   }, []);
 
   const getIncomingQtyForSku = useCallback(
-    (sku: string, name: string, colorName?: string | null, sizeName?: string | null) => {
+    (productId: string, sku: string, name: string, colorName?: string | null, sizeName?: string | null) => {
       let count = 0;
+      const targetProd = { id: productId, sku, name, colorName, sizeName };
       for (const o of factoryOrders) {
         if (o.status !== "COMPLETED" && o.status !== "PARTIAL_RETURN") {
           if (o.items && o.items.length > 0) {
             for (const item of o.items) {
-              let isMatch = false;
-              if (item.sku && sku) {
-                isMatch = item.sku.trim().toLowerCase() === sku.trim().toLowerCase();
-              } else if (item.productName && name) {
-                const nameMatch = item.productName.trim().toLowerCase() === name.trim().toLowerCase();
-                const colorMatch = !item.colorName || !colorName || item.colorName.trim().toLowerCase() === colorName.trim().toLowerCase();
-                const sizeMatch = !item.sizeName || !sizeName || item.sizeName.trim().toLowerCase() === sizeName.trim().toLowerCase();
-                isMatch = nameMatch && colorMatch && sizeMatch;
-              }
-              if (isMatch) {
+              if (doesPoItemMatchProduct(item, targetProd)) {
                 count += Math.max(0, item.orderQuantity - (item.qcPassedQuantity || 0));
               }
             }
           } else {
-            let isMatch = false;
-            if (o.sku && sku) {
-              isMatch = o.sku.trim().toLowerCase() === sku.trim().toLowerCase();
-            } else if (o.productName && name) {
-              const nameMatch = o.productName.trim().toLowerCase() === name.trim().toLowerCase();
-              const colorMatch = !o.colorName || !colorName || o.colorName.trim().toLowerCase() === colorName.trim().toLowerCase();
-              const sizeMatch = !o.sizeName || !sizeName || o.sizeName.trim().toLowerCase() === sizeName.trim().toLowerCase();
-              isMatch = nameMatch && colorMatch && sizeMatch;
-            }
-            if (isMatch) {
+            if (doesPoItemMatchProduct(o, targetProd)) {
               count += Math.max(0, o.orderQuantity - (o.qcPassedQuantity || 0));
             }
           }
@@ -1579,7 +1592,7 @@ export function ProductsClient({
       }
       return count;
     },
-    [factoryOrders]
+    [factoryOrders, doesPoItemMatchProduct]
   );
 
   const groupedInventoryProducts = useMemo(() => {
@@ -1632,7 +1645,7 @@ export function ProductsClient({
       }
 
       const qty = p.quantity || 0;
-      const incomingQty = getIncomingQtyForSku(p.sku, p.name, p.colorName, p.sizeName);
+      const incomingQty = getIncomingQtyForSku(p.id, p.sku, p.name, p.colorName, p.sizeName);
 
       group.totalQuantity += qty;
       group.totalIncomingQuantity += incomingQty;
@@ -1878,7 +1891,7 @@ export function ProductsClient({
         const defaultCostNum = parseFloat(costPrice) || 0;
         const defaultSellingNum = parseFloat(sellingPrice) || 0;
         for (const pv of previewData.previewVariants) {
-          const customEntry = addVariantPrices[pv.combinationName] || addVariantPrices[pv.sku];
+          const customEntry = addVariantPrices[pv.combinationName];
           if (customEntry && (customEntry.costPrice !== "" || customEntry.sellingPrice !== "")) {
             const vCost = customEntry.costPrice !== "" ? parseFloat(customEntry.costPrice) || 0 : defaultCostNum;
             const vEst = computeEstimatedChannelPricing(vCost, addTargetMargin);
@@ -1888,13 +1901,12 @@ export function ProductsClient({
                 : customEntry.costPrice !== ""
                 ? vEst.suggestedPosPrice
                 : defaultSellingNum;
-            variantPricesPayload[pv.sku] = {
+            variantPricesPayload[pv.combinationName] = {
               costPrice: vCost,
               sellingPrice: vSelling,
               suggestedPrice: vEst.suggestedPosPrice || 0,
               channelPrices: vEst.channelPrices,
             };
-            variantPricesPayload[pv.combinationName] = variantPricesPayload[pv.sku];
           }
         }
       }
@@ -2450,6 +2462,7 @@ export function ProductsClient({
       .slice(0, 3);
 
     type ComboDraft = {
+      skuGroupKey: string;
       combinationName: string;
       tierCodes: string[];
     };
@@ -2458,14 +2471,20 @@ export function ProductsClient({
 
     if (activeGroups.length === 0) {
       drafts.push({
+        skuGroupKey: "__SHARED_SINGLE__",
         combinationName: name.trim() || "Sản phẩm đơn (Không biến thể)",
         tierCodes: [],
       });
     } else if (activeGroups.length === 1) {
       const g1 = activeGroups[0];
+      const isSubOnly = isSubVariantGroupName(g1.name);
       g1.options.forEach((opt1, idx1) => {
         const c1 = getClassificationOptionCode(g1.name, opt1, idx1);
-        drafts.push({ combinationName: opt1, tierCodes: [c1] });
+        drafts.push({
+          skuGroupKey: isSubOnly ? "__SHARED_SINGLE__" : opt1,
+          combinationName: opt1,
+          tierCodes: [c1],
+        });
       });
     } else if (activeGroups.length === 2) {
       const [g1, g2] = activeGroups;
@@ -2473,7 +2492,11 @@ export function ProductsClient({
         const c1 = getClassificationOptionCode(g1.name, opt1, idx1);
         g2.options.forEach((opt2, idx2) => {
           const c2 = getClassificationOptionCode(g2.name, opt2, idx2);
-          drafts.push({ combinationName: `${opt1} • ${opt2}`, tierCodes: [c1, c2] });
+          drafts.push({
+            skuGroupKey: opt1,
+            combinationName: `${opt1} • ${opt2}`,
+            tierCodes: [c1, c2],
+          });
         });
       });
     } else if (activeGroups.length === 3) {
@@ -2484,7 +2507,11 @@ export function ProductsClient({
           const c2 = getClassificationOptionCode(g2.name, opt2, idx2);
           g3.options.forEach((opt3, idx3) => {
             const c3 = getClassificationOptionCode(g3.name, opt3, idx3);
-            drafts.push({ combinationName: `${opt1} • ${opt2} • ${opt3}`, tierCodes: [c1, c2, c3] });
+            drafts.push({
+              skuGroupKey: opt1,
+              combinationName: `${opt1} • ${opt2} • ${opt3}`,
+              tierCodes: [c1, c2, c3],
+            });
           });
         });
       });
@@ -2493,12 +2520,22 @@ export function ProductsClient({
     const usedSkus = new Set(products.map((p) => p.sku.trim().toUpperCase()).filter(Boolean));
     const usedBarcodes = new Set(products.map((p) => p.barcode.trim()).filter(Boolean));
 
+    // Adidas Standard: 1 single 6-char SKU per Product/Style-Character cluster (skuGroupKey),
+    // while each sub-variant (e.g., Unseal vs Newseal, S/M/L) gets its own unique fixed EAN-8 Barcode!
+    const skuByGroupKey = new Map<string, string>();
+    let skuPoolIdx = 0;
+
     const previewVariants = drafts.map((d, idx) => {
-      let sku = previewPool.skus[idx];
-      if (!sku || usedSkus.has(sku)) {
-        sku = generateAdidasSku(usedSkus);
+      let sku = skuByGroupKey.get(d.skuGroupKey);
+      if (!sku) {
+        let candidate = previewPool.skus[skuPoolIdx++];
+        if (!candidate || usedSkus.has(candidate)) {
+          candidate = generateAdidasSku(usedSkus);
+        }
+        usedSkus.add(candidate);
+        skuByGroupKey.set(d.skuGroupKey, candidate);
+        sku = candidate;
       }
-      usedSkus.add(sku);
 
       let barcode = previewPool.barcodes[idx];
       if (!barcode || usedBarcodes.has(barcode)) {
@@ -2993,6 +3030,86 @@ export function ProductsClient({
     return Array.from(groupsMap.values());
   }, [filteredProducts, getProductTierLabels]);
 
+  // One-click Bulk Migration detector: counts legacy SKUs, split-SKU clusters, or invalid/duplicate barcodes
+  const [isMigratingSkus, setIsMigratingSkus] = useState(false);
+
+  const legacyMigrationStats = useMemo(() => {
+    const clusterMap = new Map<string, Product[]>();
+    const seenBarcodes = new Set<string>();
+    let invalidBarcodeCount = 0;
+
+    for (const p of initialProducts) {
+      const key = `${p.category.id}_${p.subcategory.id}_${p.itemCode || "01"}_${p.colorCode || p.colorName || "default"}`;
+      const list = clusterMap.get(key) || [];
+      list.push(p);
+      clusterMap.set(key, list);
+
+      const bc = (p.barcode || "").trim();
+      if (!isValidRetailBarcode(bc) || seenBarcodes.has(bc)) {
+        invalidBarcodeCount += 1;
+      } else {
+        seenBarcodes.add(bc);
+      }
+    }
+
+    let clusterCount = 0;
+    let variantCount = 0;
+    for (const variants of clusterMap.values()) {
+      const distinctSkus = new Set(variants.map((v) => (v.sku || "").trim().toUpperCase()).filter(Boolean));
+      const allAdidas = distinctSkus.size > 0 && Array.from(distinctSkus).every((s) => isAdidasStyleSku(s));
+      const needsClusterFix = !allAdidas || distinctSkus.size > 1;
+      if (needsClusterFix) {
+        clusterCount += 1;
+        variantCount += variants.length;
+      }
+    }
+
+    return {
+      clusterCount,
+      variantCount,
+      invalidBarcodeCount,
+      needsMigration: clusterCount > 0 || invalidBarcodeCount > 0,
+    };
+  }, [initialProducts]);
+
+  const handleMigrateLegacySkus = async () => {
+    if (!canEdit || isMigratingSkus) return;
+
+    const isOk = await confirm({
+      title: "Chuẩn hóa đồng loạt mã SKU 6 ký tự & Barcode cố định?",
+      description: `Hệ thống sẽ tự động chuẩn hóa ${legacyMigrationStats.clusterCount} dòng sản phẩm (${legacyMigrationStats.variantCount} biến thể) sang chuẩn quốc tế (Adidas): mỗi dòng sản phẩm / nhân vật dùng chung ĐÚNG 1 mã SKU 6 ký tự (VD: CX1185), các biến thể phụ (Newseal/Unseal, Size...) phân biệt bằng Barcode bán lẻ EAN-8 cố định riêng. Các Barcode hợp lệ được giữ nguyên và toàn bộ phiếu nhập hàng (PO) liên quan sẽ tự động đồng bộ mã SKU mới mà không ảnh hưởng tồn kho.`,
+      confirmLabel: "Chuẩn hóa ngay",
+      cancelLabel: "Để sau",
+    });
+
+    if (!isOk) return;
+
+    setIsMigratingSkus(true);
+    try {
+      const res = await fetch("/api/products/migrate-sku-barcode", {
+        method: "POST",
+      });
+      const json = await res.json();
+      if (!res.ok) {
+        throw new Error(json.error || "Không thể chuẩn hóa mã SKU & Barcode");
+      }
+      await Promise.all([mutate(), mutatePos()]);
+      notify({
+        tone: "success",
+        title: "Chuẩn hóa SKU & Barcode thành công",
+        body: json.message || `Đã chuẩn hóa ${json.updatedClusters || 0} dòng sản phẩm (${json.updatedVariants || 0} biến thể).`,
+      });
+    } catch (err: any) {
+      notify({
+        tone: "error",
+        title: "Lỗi chuẩn hóa SKU",
+        body: err.message || "Có lỗi xảy ra khi chuẩn hóa mã SKU & Barcode.",
+      });
+    } finally {
+      setIsMigratingSkus(false);
+    }
+  };
+
   return (
     <div className="space-y-6">
       {/* ========================================================================= */}
@@ -3424,7 +3541,7 @@ export function ProductsClient({
                 />
               </div>
 
-              <div className="flex items-center gap-3 w-full md:w-auto">
+              <div className="flex flex-wrap items-center gap-3 w-full md:w-auto">
                 <Select
                   value={selectedCollectionId}
                   onChange={(e) => setSelectedCollectionId(e.target.value)}
@@ -3450,6 +3567,22 @@ export function ProductsClient({
                     </option>
                   ))}
                 </Select>
+
+                {canEdit && legacyMigrationStats.needsMigration && (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    disabled={isMigratingSkus}
+                    onClick={handleMigrateLegacySkus}
+                    className="border-amber-300 bg-amber-50 hover:bg-amber-100 text-amber-800 dark:border-amber-500/40 dark:bg-amber-500/10 dark:hover:bg-amber-500/20 dark:text-amber-300 shadow-sm shrink-0 font-bold"
+                    title="Chuyển đồng loạt toàn bộ SKU cũ sang chuẩn 1 SKU 6 ký tự / dòng sản phẩm & Barcode bán lẻ EAN-8 cố định"
+                  >
+                    <Sparkles className={cn("h-4 w-4 mr-1.5", isMigratingSkus && "animate-spin")} />
+                    {isMigratingSkus
+                      ? "Đang chuẩn hóa..."
+                      : `Chuẩn hóa SKU 6 ký tự (${legacyMigrationStats.clusterCount || legacyMigrationStats.invalidBarcodeCount})`}
+                  </Button>
+                )}
 
                 {canEdit && (
                   <Button
@@ -4282,20 +4415,9 @@ export function ProductsClient({
                                             const vIncoming = v.incomingQuantity || 0;
                                             const matchingBatches = factoryOrders.filter((o) => {
                                               if (o.items && o.items.length > 0) {
-                                                return o.items.some((item) => {
-                                                  if (v.sku && item.sku) return item.sku.trim().toLowerCase() === v.sku.trim().toLowerCase();
-                                                  if (item.productName && v.name) {
-                                                    return (
-                                                      item.productName.trim().toLowerCase() === v.name.trim().toLowerCase() &&
-                                                      (!item.colorName || !v.colorName || item.colorName.trim().toLowerCase() === v.colorName.trim().toLowerCase()) &&
-                                                      (!item.sizeName || !v.sizeName || item.sizeName.trim().toLowerCase() === v.sizeName.trim().toLowerCase())
-                                                    );
-                                                  }
-                                                  return false;
-                                                });
+                                                return o.items.some((item) => doesPoItemMatchProduct(item, v));
                                               }
-                                              if (v.sku && o.sku) return o.sku.trim().toLowerCase() === v.sku.trim().toLowerCase();
-                                              return o.productName.trim().toLowerCase() === v.name.trim().toLowerCase();
+                                              return doesPoItemMatchProduct(o, v);
                                             });
 
                                             return (
@@ -4740,21 +4862,9 @@ export function ProductsClient({
                       {(() => {
                         const matchingBatchesList = factoryOrders.filter((o) => {
                           if (o.items && o.items.length > 0) {
-                            return o.items.some((item) => {
-                              if (selectedInventoryProduct.sku && item.sku) {
-                                return item.sku.trim().toLowerCase() === selectedInventoryProduct.sku.trim().toLowerCase();
-                              }
-                              return (
-                                item.productName.trim().toLowerCase() === selectedInventoryProduct.name.trim().toLowerCase() &&
-                                (!item.colorName || !selectedInventoryProduct.colorName || item.colorName.trim().toLowerCase() === selectedInventoryProduct.colorName.trim().toLowerCase()) &&
-                                (!item.sizeName || !selectedInventoryProduct.sizeName || item.sizeName.trim().toLowerCase() === selectedInventoryProduct.sizeName.trim().toLowerCase())
-                              );
-                            });
+                            return o.items.some((item) => doesPoItemMatchProduct(item, selectedInventoryProduct));
                           }
-                          if (selectedInventoryProduct.sku && o.sku) {
-                            return o.sku.trim().toLowerCase() === selectedInventoryProduct.sku.trim().toLowerCase();
-                          }
-                          return o.productName.trim().toLowerCase() === selectedInventoryProduct.name.trim().toLowerCase();
+                          return doesPoItemMatchProduct(o, selectedInventoryProduct);
                         });
 
                         if (matchingBatchesList.length === 0) {
@@ -4772,9 +4882,7 @@ export function ProductsClient({
                             batch.manufacturer ||
                             manufacturers.find((m) => (batch.manufacturerId && m.id === batch.manufacturerId) || m.name === batch.manufacturerName) ||
                             null;
-                          const matchedItem = batch.items?.find(
-                            (it) => it.sku && selectedInventoryProduct.sku && it.sku.trim().toLowerCase() === selectedInventoryProduct.sku.trim().toLowerCase()
-                          );
+                          const matchedItem = batch.items?.find((it) => doesPoItemMatchProduct(it, selectedInventoryProduct));
                           const batchQty = matchedItem
                             ? (matchedItem.qcPassedQuantity || matchedItem.orderQuantity)
                             : (batch.qcPassedQuantity || batch.orderQuantity);

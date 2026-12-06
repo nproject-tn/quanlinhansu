@@ -477,12 +477,55 @@ export async function POST(request: Request) {
     const matchedProducts = await prisma.product.findMany({
       where: {
         companyId,
-        sku: { in: allSkusInFile },
+        isArchived: false,
+        OR: [
+          { barcode: { in: allSkusInFile } },
+          { sku: { in: allSkusInFile } },
+        ],
       },
-      select: { id: true, sku: true, name: true, sellingPrice: true, costPrice: true, stockQuantity: true },
+      select: {
+        id: true,
+        sku: true,
+        barcode: true,
+        name: true,
+        colorName: true,
+        sizeName: true,
+        sellingPrice: true,
+        costPrice: true,
+        stockQuantity: true,
+      },
     });
 
-    const productBySkuMap = new Map(matchedProducts.map((p) => [p.sku, p]));
+    const productByBarcodeMap = new Map(matchedProducts.map((p) => [p.barcode, p]));
+    const productsBySkuMap = new Map<string, typeof matchedProducts>();
+    for (const p of matchedProducts) {
+      const list = productsBySkuMap.get(p.sku) || [];
+      list.push(p);
+      productsBySkuMap.set(p.sku, list);
+    }
+
+    const resolveImportedProduct = (code?: string, variantName?: string) => {
+      if (!code) return undefined;
+      const clean = code.trim();
+      // 1. Exact Barcode match (unambiguously differentiates variants sharing the same 6-char SKU!)
+      const byBarcode = productByBarcodeMap.get(clean);
+      if (byBarcode) return byBarcode;
+
+      // 2. SKU match: if multiple sub-variants share 1 SKU (e.g. CX1185 for Unseal & Newseal), match by variantName
+      const candidates = productsBySkuMap.get(clean);
+      if (!candidates || candidates.length === 0) return undefined;
+      if (candidates.length === 1) return candidates[0];
+      if (variantName && variantName.trim()) {
+        const vNorm = variantName.trim().toLowerCase();
+        const exactVariant = candidates.find((c) => {
+          const s = (c.sizeName || "").trim().toLowerCase();
+          const col = (c.colorName || "").trim().toLowerCase();
+          return (s && vNorm.includes(s)) || (col && vNorm.includes(col));
+        });
+        if (exactVariant) return exactVariant;
+      }
+      return candidates[0];
+    };
 
     // 5. Tiến hành UPSERT: Cập nhật trạng thái đơn cũ hoặc tạo mới đơn chưa có
     let importedCount = 0;
@@ -589,7 +632,7 @@ export async function POST(request: Request) {
 
       // --- TRƯỜNG HỢP 2: ĐƠN HÀNG MỚI (CHƯA CÓ TRONG DB) ---
       const orderItemsInput: CreateOrderItemInput[] = items.map((item) => {
-        const prod = item.sku ? productBySkuMap.get(item.sku) : undefined;
+        const prod = resolveImportedProduct(item.sku, item.variantName);
         if (!prod && item.sku) {
           missingSkus.add(item.sku);
         }

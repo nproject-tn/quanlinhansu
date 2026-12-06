@@ -340,13 +340,25 @@ export function BatchLabelPrintModal({
 
   if (!po || !isOpen) return null;
 
-  const findProductMeta = (productId?: string | null, sku?: string | null) => {
+  const findProductMeta = (
+    productId?: string | null,
+    sku?: string | null,
+    colorName?: string | null,
+    sizeName?: string | null
+  ) => {
     if (productId) {
       const byId = products.find((p) => p.id === productId);
       if (byId) return byId;
     }
     if (sku) {
       const clean = sku.trim().toLowerCase();
+      const bySkuAndVariant = products.find(
+        (p) =>
+          p.sku.trim().toLowerCase() === clean &&
+          (!colorName || !p.colorName || p.colorName.trim().toLowerCase() === colorName.trim().toLowerCase()) &&
+          (!sizeName || !p.sizeName || p.sizeName.trim().toLowerCase() === sizeName.trim().toLowerCase())
+      );
+      if (bySkuAndVariant) return bySkuAndVariant;
       const bySku = products.find((p) => p.sku.trim().toLowerCase() === clean);
       if (bySku) return bySku;
     }
@@ -356,11 +368,12 @@ export function BatchLabelPrintModal({
   // Prepare aggregated label items list with resolved retail EAN-8 barcodes & prices
   const labelItems = (po.items && po.items.length > 0)
     ? po.items.map((item) => {
-        const catalogProd = findProductMeta(item.productId, item.sku);
+        const catalogProd = findProductMeta(item.productId, item.sku, item.colorName, item.sizeName);
         const retailBarcode = item.product?.barcode || catalogProd?.barcode || "";
         const sellingPrice = item.product?.sellingPrice ?? catalogProd?.sellingPrice ?? 0;
         return {
           id: item.id,
+          productId: item.productId || catalogProd?.id || null,
           productName: item.productName || po.productName,
           sku: item.sku || po.sku || "SKU-AUTO",
           retailBarcode,
@@ -377,10 +390,11 @@ export function BatchLabelPrintModal({
         };
       })
     : (() => {
-        const catalogProd = findProductMeta(po.productId, po.sku);
+        const catalogProd = findProductMeta(po.productId, po.sku, po.colorName, po.sizeName);
         return [
           {
             id: "item-single",
+            productId: po.productId || catalogProd?.id || null,
             productName: po.productName,
             sku: po.sku || "SKU-AUTO",
             retailBarcode: catalogProd?.barcode || "",
@@ -435,7 +449,7 @@ export function BatchLabelPrintModal({
           manufacturerName: po.manufacturerName,
           reason: printReason.trim() || undefined,
           items: labelItems.map((it) => ({
-            productId: findProductMeta(null, it.sku)?.id || null,
+            productId: it.productId || findProductMeta(null, it.sku, it.colorName, it.sizeName)?.id || null,
             productName: it.productName,
             sku: it.sku,
             barcode: it.retailBarcode || null,
@@ -457,7 +471,9 @@ export function BatchLabelPrintModal({
   };
 
   const renderSingleTag = (item: (typeof labelItems)[0], keyIndex: string | number) => {
-    const fullBatchCodeStr = `${item.sku ? item.sku + "-" : ""}${item.batchCode}`;
+    // Encode unique Barcode + BatchCode in Code 128B (falls back to SKU + BatchCode) so sub-variants sharing 1 SKU remain 100% distinguishable when scanned!
+    const uniqueScanIdentifier = item.retailBarcode || item.sku || "";
+    const fullBatchCodeStr = `${uniqueScanIdentifier ? uniqueScanIdentifier + "-" : ""}${item.batchCode}`;
     const countryIso = item.country ? getCountryIsoCode(item.country) : "";
     const madeInText = formatMadeIn(item.country);
     const paddingMm = config.widthMm <= 30 || config.heightMm <= 20 ? "1mm" : "1.5mm";
@@ -576,9 +592,9 @@ export function BatchLabelPrintModal({
         {/* Optional Footer Meta Info */}
         {hasExtraInfo && (
           <div className="text-[6.5px] leading-tight space-y-[1px] border-t border-slate-950/80 pt-0.5 shrink-0 text-left">
-            {config.showRetailBarcode && item.retailBarcode && (
+            {config.showRetailBarcode && (
               <div className="flex items-center justify-between font-mono font-bold text-slate-900">
-                <span>BC: {item.retailBarcode}</span>
+                <span>SKU: {item.sku}</span>
                 {countryIso && <span>{countryIso}</span>}
               </div>
             )}
@@ -782,7 +798,7 @@ export function BatchLabelPrintModal({
                       onChange={(e) => setConfig((prev) => ({ ...prev, showRetailBarcode: e.target.checked }))}
                       className="rounded text-slate-900 focus:ring-slate-900 dark:bg-[#242428]"
                     />
-                    <span>Hiện Barcode EAN-8</span>
+                    <span>Hiện SKU & Quốc gia</span>
                   </label>
                   <label className="flex items-center gap-1.5 cursor-pointer select-none">
                     <input
@@ -911,7 +927,8 @@ export function BatchLabelPrintModal({
             {/* List of aggregated label items */}
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
               {labelItems.map((item, idx) => {
-                const fullBatchCodeStr = `${item.sku ? item.sku + "-" : ""}${item.batchCode}`;
+                const uniqueScanIdentifier = item.retailBarcode || item.sku || "";
+                const fullBatchCodeStr = `${uniqueScanIdentifier ? uniqueScanIdentifier + "-" : ""}${item.batchCode}`;
 
                 return (
                   <div
@@ -924,6 +941,9 @@ export function BatchLabelPrintModal({
                         <div className="flex items-center gap-1.5 flex-wrap">
                           <span className="px-2 py-0.5 rounded bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300 font-mono text-xs font-bold border border-indigo-200 dark:border-indigo-800/60">
                             {fullBatchCodeStr}
+                          </span>
+                          <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-slate-100 dark:bg-[#26262B] text-slate-700 dark:text-neutral-200 font-mono text-[11px] font-semibold border border-slate-200 dark:border-neutral-700">
+                            SKU: {item.sku}
                           </span>
                           {item.retailBarcode && (
                             <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-slate-100 dark:bg-[#26262B] text-slate-700 dark:text-neutral-200 font-mono text-[11px] font-semibold border border-slate-200 dark:border-neutral-700">

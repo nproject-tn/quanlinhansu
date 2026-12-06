@@ -60,9 +60,13 @@ export type ReprintBatchSource = {
   items?: Array<{
     productId?: string | null;
     sku?: string | null;
+    colorName?: string | null;
+    sizeName?: string | null;
     orderQuantity: number;
     qcPassedQuantity?: number;
   }>;
+  colorName?: string | null;
+  sizeName?: string | null;
 };
 
 export type ReprintManufacturerOption = {
@@ -325,18 +329,26 @@ export function ProductTagPrintModal({
       }
 
       const pSkuLower = (p.sku || "").trim().toLowerCase();
+      const matchesVariant = (it: {
+        productId?: string | null;
+        sku?: string | null;
+        colorName?: string | null;
+        sizeName?: string | null;
+      }) => {
+        if (it.productId) return it.productId === p.id;
+        if (pSkuLower && it.sku && it.sku.trim().toLowerCase() === pSkuLower) {
+          const cOk = !it.colorName || !p.colorName || it.colorName.trim().toLowerCase() === p.colorName.trim().toLowerCase();
+          const sOk = !it.sizeName || !p.sizeName || it.sizeName.trim().toLowerCase() === p.sizeName.trim().toLowerCase();
+          return cOk && sOk;
+        }
+        return false;
+      };
+
       const matchingOrders = factoryOrders.filter((o) => {
         if (o.items && o.items.length > 0) {
-          return o.items.some(
-            (it) =>
-              (it.productId && it.productId === p.id) ||
-              (pSkuLower && it.sku && it.sku.trim().toLowerCase() === pSkuLower)
-          );
+          return o.items.some((it) => matchesVariant(it));
         }
-        return (
-          (o.productId && o.productId === p.id) ||
-          (pSkuLower && o.sku && o.sku.trim().toLowerCase() === pSkuLower)
-        );
+        return matchesVariant(o);
       });
 
       const receivedOrders = matchingOrders.filter(
@@ -361,11 +373,7 @@ export function ProductTagPrintModal({
           const mfrKey = matchedMfr?.id || o.manufacturerId || `NAME:${o.manufacturerName}`;
           const mfrCode = o.manufacturerCode || matchedMfr?.code || "";
           const country = o.country || matchedMfr?.country || p.manufacturer?.country || "Việt Nam";
-          const matchedItem = o.items?.find(
-            (it) =>
-              (it.productId && it.productId === p.id) ||
-              (pSkuLower && it.sku && it.sku.trim().toLowerCase() === pSkuLower)
-          );
+          const matchedItem = o.items?.find((it) => matchesVariant(it));
           const recQty =
             originType === "RECEIVED_PO"
               ? matchedItem?.qcPassedQuantity ?? o.qcPassedQuantity ?? matchedItem?.orderQuantity ?? o.orderQuantity
