@@ -41,6 +41,18 @@ export function generateEan8Barcode(manufacturerCode: string, productCode: strin
 }
 
 /**
+ * Validates whether a string is a valid 8-digit EAN-8 retail barcode with a valid check digit
+ * (and NOT a legacy unassigned "000..." placeholder).
+ */
+export function isValidRetailBarcode(barcode?: string | null): boolean {
+  if (!barcode) return false;
+  const clean = barcode.trim();
+  if (!/^\d{8}$/.test(clean)) return false;
+  if (clean.startsWith("000")) return false;
+  return Number(clean[7]) === calculateEan8Checksum(clean.slice(0, 7));
+}
+
+/**
  * Generates a fixed, permanent 8-digit internal retail EAN-8 Barcode (GS1 in-store prefix "2").
  * Format: [2][6 unique digits][1 EAN-8 check digit] (e.g., "20481925").
  * Completely decoupled from Manufacturer / Origin so changing suppliers NEVER invalidates retail barcodes!

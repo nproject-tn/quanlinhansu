@@ -62,8 +62,9 @@ import {
 import { cn, formatThousandDots, parseThousandDots, parseThousandNumber } from "@/lib/utils";
 import { FastInfoTooltip } from "@/components/ui/fast-info-tooltip";
 import { ProductSearchCombobox } from "@/components/products/product-search-combobox";
-import { ProductTagPrintModal } from "@/components/products/product-tag-modal";
-import { BatchLabelPrintModal } from "@/components/products/batch-label-modal";
+import { ProductTagPrintModal, type ReprintAuditPayload } from "@/components/products/product-tag-modal";
+import { BatchLabelPrintModal, type BatchPrintAuditPayload } from "@/components/products/batch-label-modal";
+import { PrintHistoryModal, type PrintLogEntry, type PrintLogsSummary } from "@/components/products/print-history-modal";
 import { ProductImageCell } from "@/components/products/product-image-cell";
 import { ProductImageEditorModal, type ImageEditorMode } from "@/components/products/product-image-editor-modal";
 import { PromotionsManager } from "@/components/promotions/promotions-manager";
@@ -350,6 +351,52 @@ export function ProductsClient({
   );
 
   const factoryOrders = useMemo(() => poData?.orders ?? [], [poData]);
+
+  // Lịch sử in tem & kiểm soát chống gian lận nội bộ (Tab Nhập hàng & In lại từ Tab Tồn kho)
+  const {
+    data: printLogsData,
+    mutate: mutatePrintLogs,
+    isLoading: isPrintLogsLoading,
+  } = useSWR<{
+    logs: PrintLogEntry[];
+    summary: PrintLogsSummary;
+    printedByPo: Record<string, { totalPrinted: number; printCount: number; lastPrintedAt: string; lastPrintedBy: string }>;
+    printedBySku: Record<string, { totalPrinted: number; reprintCount: number; reprintQty: number }>;
+  }>(`/api/products/print-logs`, fetcher);
+
+  const printLogs = useMemo(() => printLogsData?.logs ?? [], [printLogsData]);
+  const printLogsSummary = printLogsData?.summary;
+  const printedByPo = useMemo(() => printLogsData?.printedByPo ?? {}, [printLogsData]);
+  const [showPrintHistoryModal, setShowPrintHistoryModal] = useState(false);
+
+  const handleRecordLabelPrint = useCallback(
+    async (payload: BatchPrintAuditPayload | ReprintAuditPayload) => {
+      try {
+        const res = await fetch("/api/products/print-logs", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload),
+        });
+        if (res.ok) {
+          const data = await res.json();
+          mutatePrintLogs();
+          if (payload.factoryOrderId) {
+            mutatePos();
+          }
+          if (data?.summary?.isExcessivePrint) {
+            notify({
+              tone: "warning",
+              title: "Đã ghi nhận lượt in vào Nhật ký Kiểm soát",
+              body: `Đã lưu chi tiết ${data.summary.totalPrinted} tem (${payload.batchCode || payload.items[0]?.sku || ""}) kèm cảnh báo vượt định mức / in lại.`,
+            });
+          }
+        }
+      } catch (err) {
+        console.error("Error recording print log:", err);
+      }
+    },
+    [mutatePrintLogs, mutatePos, notify]
+  );
 
   // Cấu hình Chi phí cố định hàng tháng (mặt bằng, nhân sự, điện nước, kho bãi)
   const { data: fixedCostsData } = useSWR<{
@@ -852,41 +899,39 @@ export function ProductsClient({
   const [selectedInventoryProduct, setSelectedInventoryProduct] = useState<Product | null>(null);
   const [showInventoryLookupDrawer, setShowInventoryLookupDrawer] = useState(false);
 
-  // Barcode Printing state (Sales Barcode Tag Modal)
-  const [selectedBarcodeProduct, setSelectedBarcodeProduct] = useState<Product | null>(null);
+  // Backup Reprint state (Tab 3 Tồn kho — shows only in-stock tags + Manufacturer filter)
+  const [reprintTarget, setReprintTarget] = useState<{ title: string; products: Product[] } | null>(null);
 
-  const selectedBarcodeProductBatches = useMemo(() => {
-    if (!selectedBarcodeProduct) return [];
-    const targetSku = (selectedBarcodeProduct.sku || "").trim().toLowerCase();
-    return factoryOrders
-      .filter((o) => {
-        if (o.items && o.items.length > 0) {
-          return o.items.some(
-            (it) =>
-              (it.productId && it.productId === selectedBarcodeProduct.id) ||
-              (targetSku && it.sku && it.sku.trim().toLowerCase() === targetSku)
-          );
-        }
-        return (
-          (o.productId && o.productId === selectedBarcodeProduct.id) ||
-          (targetSku && o.sku && o.sku.trim().toLowerCase() === targetSku)
-        );
-      })
-      .map((o) => {
-        const mfr =
-          o.manufacturer ||
-          manufacturers.find((m) => (o.manufacturerId && m.id === o.manufacturerId) || m.name === o.manufacturerName) ||
-          null;
-        return {
-          id: o.id,
-          code: o.code,
-          batchCode: o.batchCode,
-          manufacturerName: o.manufacturerName,
-          country: mfr?.country || null,
-          orderDate: o.orderDate,
-        };
-      });
-  }, [selectedBarcodeProduct, factoryOrders, manufacturers]);
+  const reprintBatchSources = useMemo(() => {
+    return factoryOrders.map((o) => {
+      const mfr =
+        o.manufacturer ||
+        manufacturers.find((m) => (o.manufacturerId && m.id === o.manufacturerId) || m.name === o.manufacturerName) ||
+        null;
+      return {
+        id: o.id,
+        code: o.code,
+        batchCode: o.batchCode,
+        status: o.status,
+        manufacturerId: o.manufacturerId || mfr?.id || null,
+        manufacturerName: o.manufacturerName,
+        manufacturerCode: mfr?.code || null,
+        country: mfr?.country || null,
+        orderDate: o.orderDate,
+        receivedDate: o.receivedDate || null,
+        productId: o.productId || null,
+        sku: o.sku || null,
+        orderQuantity: o.orderQuantity,
+        qcPassedQuantity: o.qcPassedQuantity,
+        items: o.items?.map((it) => ({
+          productId: it.productId || null,
+          sku: it.sku || null,
+          orderQuantity: it.orderQuantity,
+          qcPassedQuantity: it.qcPassedQuantity,
+        })),
+      };
+    });
+  }, [factoryOrders, manufacturers]);
 
   // Check Overdue Orders
   const overdueOrders = useMemo(() => {
@@ -1009,17 +1054,21 @@ export function ProductsClient({
 
       if (alerts.length > 0) {
         setPoPriceVarianceAlerts(alerts);
+        if (createdPo) setPendingPoForLabelPrint(createdPo);
         notify({
           tone: "warning",
           title: `⚠️ Cảnh báo biến động giá nhập (${alerts.length} biến thể)`,
-          body: `Giá nhập thực tế trên phiếu ${code} chênh lệch lớn so với giá nhập cơ sở ban đầu. Vui lòng kiểm tra bảng cảnh báo giá bán mới!`,
+          body: `Giá nhập thực tế trên phiếu ${code} (Lô ${batchCode}) chênh lệch lớn so với giá nhập cơ sở ban đầu. Bạn có thể kiểm tra giá mới và bấm In Tem Dán Lô ngay.`,
         });
       } else {
         notify({
           tone: "success",
-          title: "Tạo phiếu đặt NSX thành công",
-          body: `Phiếu ${code} (${validItems.length} mặt hàng - Tổng ${totalQty} cái) đã tạo cho ${poMfrName}. Đã cập nhật giá gợi ý cho các sản phẩm.`,
+          title: `Đã tạo phiếu đặt NSX • Mã Lô: ${batchCode}`,
+          body: `Phiếu ${code} (${validItems.length} mặt hàng - Tổng ${totalQty} cái) đã tạo cho ${poMfrName}. Mở sẵn bảng in tem dán trực tiếp lên sản phẩm!`,
         });
+        if (createdPo) {
+          openBatchLabelModal(createdPo);
+        }
       }
       setShowAddPoModal(false);
 
@@ -1390,14 +1439,39 @@ export function ProductsClient({
     });
   }, [factoryOrders, poSearch, poStatusFilter, todayStr]);
 
-  // Filtered Inventory Products
+  // Filtered Inventory Products (supports scanning fixed EAN-8 Barcode, 6-char SKU, Batch Code "CN-893-01", or combined product batch sticker "PG9105-CN-893-01")
+  const batchMatchedSkusForSearch = useMemo(() => {
+    const q = inventorySearch.trim().toLowerCase();
+    if (!q) return new Set<string>();
+    const skuSet = new Set<string>();
+    for (const o of factoryOrders) {
+      const bCode = (o.batchCode || "").trim().toLowerCase();
+      const poCode = (o.code || "").trim().toLowerCase();
+      if ((bCode && (bCode.includes(q) || q.includes(bCode))) || (poCode && poCode.includes(q))) {
+        if (o.sku) skuSet.add(o.sku.trim().toLowerCase());
+        if (o.items) {
+          for (const it of o.items) {
+            if (it.sku) skuSet.add(it.sku.trim().toLowerCase());
+          }
+        }
+      }
+    }
+    return skuSet;
+  }, [inventorySearch, factoryOrders]);
+
   const filteredInventoryProducts = useMemo(() => {
+    const q = inventorySearch.trim().toLowerCase();
+    // If user scanned a combined batch sticker like "PG9105-CN-893-01", extract the leading SKU token as well
+    const scannedSkuToken = q.includes("-") ? q.split("-")[0].trim() : "";
+
     return products.filter((p) => {
-      const q = inventorySearch.trim().toLowerCase();
+      const pSku = p.sku.toLowerCase();
       const matchSearch =
         !q ||
         p.name.toLowerCase().includes(q) ||
-        p.sku.toLowerCase().includes(q) ||
+        pSku.includes(q) ||
+        (scannedSkuToken.length >= 4 && pSku === scannedSkuToken) ||
+        batchMatchedSkusForSearch.has(pSku) ||
         (p.barcode && p.barcode.toLowerCase().includes(q)) ||
         (p.collectionName && p.collectionName.toLowerCase().includes(q)) ||
         (p.collectionCode && p.collectionCode.toLowerCase().includes(q));
@@ -1410,7 +1484,7 @@ export function ProductsClient({
 
       return matchSearch && matchStock;
     });
-  }, [products, inventorySearch, inventoryStockFilter]);
+  }, [products, inventorySearch, inventoryStockFilter, batchMatchedSkusForSearch]);
 
   type InventoryGroupType = {
     key: string;
@@ -1737,6 +1811,7 @@ export function ProductsClient({
       newSuggestedShopeePrice: number;
     }>
   >([]);
+  const [pendingPoForLabelPrint, setPendingPoForLabelPrint] = useState<FactoryOrder | null>(null);
 
   // Custom Dropdown Open States
   const [openBrandDropdown, setOpenBrandDropdown] = useState(false);
@@ -1824,13 +1899,16 @@ export function ProductsClient({
         }
       }
 
-      // Map previewed 6-char Adidas SKUs so saved SKUs match the live preview 100%
+      // Map previewed 6-char Adidas SKUs & Fixed Retail EAN-8 Barcodes so saved values match the live preview 100%
       const previewSkusPayload: Record<string, string> = {};
+      const previewBarcodesPayload: Record<string, string> = {};
       if (previewData.activeGroupCount === 0) {
         previewSkusPayload["__SINGLE__"] = previewData.skuPreview;
+        previewBarcodesPayload["__SINGLE__"] = previewData.barcodePreview;
       } else {
         for (const pv of previewData.previewVariants) {
           previewSkusPayload[pv.combinationName] = pv.sku;
+          previewBarcodesPayload[pv.combinationName] = pv.barcode;
         }
       }
 
@@ -1852,6 +1930,7 @@ export function ProductsClient({
           sizeName: finalSizeName,
           classificationGroups: payloadClassificationGroups,
           previewSkus: previewSkusPayload,
+          previewBarcodes: previewBarcodesPayload,
           unit,
           costPrice: parseFloat(costPrice) || 0,
           sellingPrice: parseFloat(sellingPrice) || 0,
@@ -3073,7 +3152,23 @@ export function ProductsClient({
                 />
               </div>
 
-              <div className="flex items-center gap-2.5 w-full md:w-auto">
+              <div className="flex items-center flex-wrap gap-2.5 w-full md:w-auto">
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={() => setShowPrintHistoryModal(true)}
+                  className="border-slate-200 text-slate-700 hover:bg-slate-50 dark:bg-[#222226] dark:border-neutral-700 dark:text-neutral-200 dark:hover:bg-neutral-800 shrink-0 font-semibold shadow-sm relative"
+                  title="Xem toàn bộ lịch sử bấm in tem (người in, thời gian, số lượng chi tiết từng SKU & cảnh báo in thừa)"
+                >
+                  <ShieldCheck className="h-4 w-4 mr-1.5 text-indigo-600 dark:text-indigo-400" />
+                  Lịch sử in tem ({printLogsSummary?.totalPrintEvents ?? printLogs.length})
+                  {(printLogsSummary?.excessivePrintEvents || 0) > 0 && (
+                    <span className="ml-1.5 inline-flex items-center px-1.5 py-0.2 rounded-full bg-rose-100 dark:bg-rose-950 text-rose-700 dark:text-rose-300 text-[10px] font-bold">
+                      ⚠️ {printLogsSummary?.excessivePrintEvents}
+                    </span>
+                  )}
+                </Button>
+
                 <Button
                   type="button"
                   variant="outline"
@@ -3262,22 +3357,42 @@ export function ProductsClient({
                                 <Badge className="bg-rose-100 text-rose-700 border-rose-200 dark:bg-rose-950/70 dark:text-rose-300 dark:border-rose-800/60 font-semibold">Có hàng lỗi trả NSX</Badge>
                               )}
 
-                              {o.status !== "COMPLETED" && o.status !== "PARTIAL_RETURN" && (
-                                <div className="pt-1">
-                                  <button
-                                    type="button"
-                                    onClick={(e) => {
-                                      e.stopPropagation();
-                                      openBatchLabelModal(o);
-                                    }}
-                                    className="inline-flex items-center gap-1 text-[11px] font-bold text-indigo-600 dark:text-indigo-300 hover:text-indigo-800 bg-indigo-50 dark:bg-indigo-950/60 hover:bg-indigo-100 px-2 py-0.5 rounded-lg border border-indigo-200 dark:border-indigo-800/60 transition-all"
-                                    title="In tem barcode lô hàng (Mặc định 3.5cm x 2.5cm)"
-                                  >
-                                    <Barcode className="h-3 w-3" />
-                                    <span>In tem lô (3.5x2.5cm)</span>
-                                  </button>
-                                </div>
-                              )}
+                              <div className="pt-1 flex flex-col items-center gap-1">
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    openBatchLabelModal(o);
+                                  }}
+                                  className="inline-flex items-center gap-1 text-[11px] font-bold text-indigo-600 dark:text-indigo-300 hover:text-indigo-800 bg-indigo-50 dark:bg-indigo-950/60 hover:bg-indigo-100 px-2.5 py-0.5 rounded-lg border border-indigo-200 dark:border-indigo-800/60 transition-all"
+                                  title="Xuất & In tem mã lô dán trực tiếp lên từng sản phẩm (tự động ghi nhận lịch sử in)"
+                                >
+                                  <Printer className="h-3 w-3" />
+                                  <span>In tem lô dán SP</span>
+                                </button>
+                                {(() => {
+                                  const poStats = printedByPo[o.id];
+                                  if (!poStats || poStats.totalPrinted <= 0) return null;
+                                  const isOver = poStats.totalPrinted > (o.orderQuantity || 0);
+                                  return (
+                                    <button
+                                      type="button"
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        setShowPrintHistoryModal(true);
+                                      }}
+                                      className={`text-[10px] font-mono font-bold px-1.5 py-0.2 rounded border transition-colors ${
+                                        isOver
+                                          ? "bg-rose-50 dark:bg-rose-950/50 text-rose-600 dark:text-rose-400 border-rose-200 dark:border-rose-800"
+                                          : "bg-slate-100 dark:bg-neutral-800 text-slate-600 dark:text-neutral-300 border-slate-200 dark:border-neutral-700"
+                                      }`}
+                                      title={`Đã in tổng ${poStats.totalPrinted} tem qua ${poStats.printCount} lần (Gần nhất bởi ${poStats.lastPrintedBy}). Bấm xem lịch sử chi tiết.`}
+                                    >
+                                      {isOver ? "⚠️ " : "✓ "}Đã in: {poStats.totalPrinted}/{o.orderQuantity} ({poStats.printCount} lần)
+                                    </button>
+                                  );
+                                })()}
+                              </div>
                             </td>
                           </tr>
                         );
@@ -3702,7 +3817,8 @@ export function ProductsClient({
                                             <th className="px-3 py-2">STT</th>
                                             <th className="px-3 py-2">{g.tier1Label}</th>
                                             <th className="px-3 py-2">{g.tier2Label}</th>
-                                            <th className="px-3 py-2">Mã SKU chính xác</th>
+                                            <th className="px-3 py-2">Mã SKU</th>
+                                            <th className="px-3 py-2">Barcode bán lẻ (EAN-8)</th>
                                             <th className="px-3 py-2 text-right">Giá nhập</th>
                                             <th className="px-3 py-2 text-right">Giá bán</th>
                                             <th className="px-3 py-2 text-center">Thao tác</th>
@@ -3726,8 +3842,17 @@ export function ProductsClient({
                                                   </span>
                                                 ) : ("—")}
                                               </td>
-                                              <td className="px-3 py-2.5 font-mono font-bold text-indigo-600 dark:text-indigo-300">
+                                              <td className="px-3 py-2.5 font-mono font-bold text-indigo-600 dark:text-indigo-300 whitespace-nowrap">
                                                 {v.sku}
+                                              </td>
+                                              <td className="px-3 py-2.5 whitespace-nowrap">
+                                                <span
+                                                  className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md bg-slate-100 dark:bg-[#26262B] border border-slate-200 dark:border-neutral-700 font-mono text-[11px] font-bold text-slate-700 dark:text-neutral-200"
+                                                  title="Barcode bán lẻ cố định EAN-8 (In tem kèm Mã Lô tại Tab Nhập hàng hoặc in lại dự phòng tại Tab Tồn kho)"
+                                                >
+                                                  <Barcode className="h-3.5 w-3.5 text-indigo-500 dark:text-indigo-400 shrink-0" />
+                                                  <span>{v.barcode || "Đang tạo..."}</span>
+                                                </span>
                                               </td>
                                               <td className="px-3 py-2.5 text-right font-mono text-slate-600 dark:text-neutral-300">
                                                 {(() => {
@@ -3921,21 +4046,40 @@ export function ProductsClient({
 
           {/* Table List of Inventory Stock */}
           <Card className="border-none shadow-sm overflow-hidden bg-white/80 dark:bg-[#18181B] dark:border-neutral-800 backdrop-blur-sm">
-            <CardHeader className="bg-neutral-50/70 dark:bg-[#202024] border-b dark:border-neutral-800 pb-4 flex flex-row items-center justify-between">
+            <CardHeader className="bg-neutral-50/70 dark:bg-[#202024] border-b dark:border-neutral-800 pb-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
               <CardTitle className="text-base font-bold text-neutral-900 dark:text-white">
                 Chi tiết Tồn kho theo Dòng sản phẩm ({groupedInventoryProducts.length} dòng sản phẩm • {filteredInventoryProducts.length} biến thể)
               </CardTitle>
 
-              <Select
-                value={inventoryStockFilter}
-                onChange={(e) => setInventoryStockFilter(e.target.value as any)}
-                className="w-48 text-xs bg-white dark:bg-[#18181B] border-neutral-200 dark:border-neutral-700"
-              >
-                <option value="ALL">Tất cả mức tồn kho</option>
-                <option value="IN_STOCK">Còn hàng (&gt; 5)</option>
-                <option value="LOW_STOCK">⚠️ Sắp hết hàng (≤ 5)</option>
-                <option value="OUT_OF_STOCK">Hết hàng (0)</option>
-              </Select>
+              <div className="flex items-center gap-2 flex-wrap">
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={() => setShowPrintHistoryModal(true)}
+                  className="h-9 text-xs font-semibold border-neutral-200 dark:border-neutral-700 bg-white dark:bg-[#18181B] text-slate-700 dark:text-neutral-200 hover:bg-slate-100 dark:hover:bg-neutral-800"
+                  title="Kiểm tra toàn bộ lịch sử in tem & các lượt in lại dự phòng"
+                >
+                  <ShieldCheck className="h-3.5 w-3.5 mr-1.5 text-indigo-600 dark:text-indigo-400" />
+                  Lịch sử in tem ({printLogsSummary?.totalPrintEvents ?? printLogs.length})
+                  {(printLogsSummary?.reprintEvents || 0) > 0 && (
+                    <span className="ml-1.5 px-1.5 py-0.2 rounded-full bg-amber-100 dark:bg-amber-950/70 text-amber-800 dark:text-amber-300 text-[10px] font-bold">
+                      In lại: {printLogsSummary?.reprintEvents}
+                    </span>
+                  )}
+                </Button>
+
+                <Select
+                  value={inventoryStockFilter}
+                  onChange={(e) => setInventoryStockFilter(e.target.value as any)}
+                  className="w-48 text-xs bg-white dark:bg-[#18181B] border-neutral-200 dark:border-neutral-700"
+                >
+                  <option value="ALL">Tất cả mức tồn kho</option>
+                  <option value="IN_STOCK">Còn hàng (&gt; 5)</option>
+                  <option value="LOW_STOCK">⚠️ Sắp hết hàng (≤ 5)</option>
+                  <option value="OUT_OF_STOCK">Hết hàng (0)</option>
+                </Select>
+              </div>
             </CardHeader>
             <CardContent className="p-0">
               <div className="overflow-x-auto hover-scrollbars">
@@ -3949,12 +4093,13 @@ export function ProductsClient({
                       <th className="px-4 py-3 text-center">Tổng tồn kho</th>
                       <th className="px-4 py-3 text-center">Sắp về hàng</th>
                       <th className="px-4 py-3 text-center">Trạng thái kho</th>
+                      <th className="px-4 py-3 text-center">Thao tác</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100 dark:divide-neutral-800">
                     {groupedInventoryProducts.length === 0 ? (
                       <tr>
-                        <td colSpan={7} className="py-12 text-center text-slate-400 dark:text-neutral-400">
+                        <td colSpan={8} className="py-12 text-center text-slate-400 dark:text-neutral-400">
                           Không tìm thấy sản phẩm nào trong kho.
                         </td>
                       </tr>
@@ -4080,12 +4225,37 @@ export function ProductsClient({
                                   <Badge className="bg-emerald-100 text-emerald-700 border-emerald-200 dark:bg-emerald-950/70 dark:text-emerald-300 dark:border-emerald-800/60 text-[11px] px-2.5 py-0.5 font-semibold">An toàn</Badge>
                                 )}
                               </td>
+
+                              <td className="px-4 py-3 text-center" onClick={(e) => e.stopPropagation()}>
+                                <Button
+                                  variant="outline"
+                                  size="sm"
+                                  onClick={() =>
+                                    setReprintTarget({
+                                      title: g.colorName ? `${g.name} (${g.tier1ShortLabel}: ${g.colorName})` : g.name,
+                                      products: g.variants,
+                                    })
+                                  }
+                                  className={`text-[11px] font-semibold h-7 px-2.5 whitespace-nowrap ${
+                                    g.totalQuantity > 0
+                                      ? "border-amber-200 dark:border-amber-800/60 text-amber-800 dark:text-amber-300 bg-amber-50/70 dark:bg-amber-950/25 hover:bg-amber-100 dark:hover:bg-amber-950/50"
+                                      : "border-slate-200 dark:border-neutral-800 text-slate-400 dark:text-neutral-500 bg-transparent hover:bg-slate-50 dark:hover:bg-neutral-800/60"
+                                  }`}
+                                  title={
+                                    g.totalQuantity > 0
+                                      ? "Xem các tem đang có sẵn tồn & lọc theo NSX để in lại dự phòng"
+                                      : "Sản phẩm hiện hết tồn kho (0 cái)"
+                                  }
+                                >
+                                  <RotateCcw className="h-3 w-3 mr-1" /> In lại tem
+                                </Button>
+                              </td>
                             </tr>
 
                             {/* Sub-table for SKU Variants in Inventory */}
                             {isExpanded && (
                               <tr className="bg-slate-50/60 dark:bg-[#121214] border-b dark:border-neutral-800">
-                                <td colSpan={7} className="p-3 pl-10">
+                                <td colSpan={8} className="p-3 pl-10">
                                   <div className="bg-white dark:bg-[#1C1C20] rounded-xl border border-slate-200 dark:border-neutral-700 shadow-sm p-3 space-y-2">
                                     <div className="text-xs font-bold text-slate-700 dark:text-neutral-200 uppercase tracking-wider flex items-center justify-between">
                                       <span>Biến thể chi tiết ({vCount} biến thể của {g.name}{g.colorName ? ` - ${g.tier1ShortLabel} ${g.colorName}` : ""})</span>
@@ -4191,14 +4361,41 @@ export function ProductsClient({
                                                   )}
                                                 </td>
                                                 <td className="px-3 py-2.5 text-center">
-                                                  <Button
-                                                    variant="outline"
-                                                    size="sm"
-                                                    onClick={() => openInventoryLookup(v)}
-                                                    className="border-indigo-200 dark:border-neutral-700 text-indigo-600 dark:text-indigo-300 bg-transparent dark:bg-[#242428] hover:bg-indigo-50 dark:hover:bg-[#2C2C32] text-[11px] font-semibold h-7 px-2"
-                                                  >
-                                                    <Eye className="h-3 w-3 mr-1" /> Chi tiết Lô ({matchingBatches.length})
-                                                  </Button>
+                                                  <div className="flex items-center justify-center gap-1.5">
+                                                    <Button
+                                                      variant="outline"
+                                                      size="sm"
+                                                      onClick={() =>
+                                                        setReprintTarget({
+                                                          title:
+                                                            v.colorName || v.sizeName
+                                                              ? `${v.name} (${[v.colorName, v.sizeName].filter(Boolean).join(" • ")})`
+                                                              : v.name,
+                                                          products: [v],
+                                                        })
+                                                      }
+                                                      className={`text-[11px] font-semibold h-7 px-2 ${
+                                                        qty > 0
+                                                          ? "border-amber-200 dark:border-amber-800/60 text-amber-800 dark:text-amber-300 bg-amber-50/60 dark:bg-amber-950/25 hover:bg-amber-100/80 dark:hover:bg-amber-950/50"
+                                                          : "border-slate-200 dark:border-neutral-800 text-slate-400 dark:text-neutral-500 bg-transparent"
+                                                      }`}
+                                                      title={
+                                                        qty > 0
+                                                          ? "In lại tem dự phòng theo hàng sẵn tồn & lọc NSX (lưu lịch sử kiểm soát)"
+                                                          : "Biến thể hiện hết tồn kho (0 cái)"
+                                                      }
+                                                    >
+                                                      <RotateCcw className="h-3 w-3 mr-1" /> In lại tem
+                                                    </Button>
+                                                    <Button
+                                                      variant="outline"
+                                                      size="sm"
+                                                      onClick={() => openInventoryLookup(v)}
+                                                      className="border-indigo-200 dark:border-neutral-700 text-indigo-600 dark:text-indigo-300 bg-transparent dark:bg-[#242428] hover:bg-indigo-50 dark:hover:bg-[#2C2C32] text-[11px] font-semibold h-7 px-2"
+                                                    >
+                                                      <Eye className="h-3 w-3 mr-1" /> Chi tiết Lô ({matchingBatches.length})
+                                                    </Button>
+                                                  </div>
                                                 </td>
                                               </tr>
                                             );
@@ -4234,10 +4431,15 @@ export function ProductsClient({
       )}
 
       {/* ========================================================================= */}
-      {/* MODAL 1: TEM BARCODE LÔ HÀNG (SẢN XUẤT) CHUẨN MẶC ĐỊNH 3.5cm x 2.5cm        */}
+      {/* MODAL 1: XUẤT TEM DÁN TRỰC TIẾP LÊN SẢN PHẨM THEO LÔ (2 CHẾ ĐỘ IN)         */}
       {/* ========================================================================= */}
       <BatchLabelPrintModal
         po={selectedPoForBatchLabel}
+        products={products}
+        previousPrintedCount={
+          selectedPoForBatchLabel ? printedByPo[selectedPoForBatchLabel.id]?.totalPrinted || 0 : 0
+        }
+        onLogPrint={handleRecordLabelPrint}
         isOpen={showBatchLabelModal}
         onClose={() => {
           setShowBatchLabelModal(false);
@@ -5331,28 +5533,25 @@ export function ProductsClient({
                         <td className="px-3 py-2.5 text-center font-mono font-bold text-emerald-600 dark:text-emerald-400">{(item.qcPassedQuantity || 0).toLocaleString()}</td>
                         <td className="px-3 py-2.5 text-center font-mono font-bold text-rose-600 dark:text-rose-400">{(item.qcFailedQuantity || 0).toLocaleString()}</td>
                         <td className="px-3 py-2.5 text-center">
-                          {selectedPoForDetail.status !== "COMPLETED" && selectedPoForDetail.status !== "PARTIAL_RETURN" ? (
-                            <Button
-                              variant="outline"
-                              size="sm"
-                              onClick={() => {
-                                setSelectedPoForBatchLabel({
-                                  ...selectedPoForDetail,
-                                  productName: item.productName,
-                                  sku: item.sku,
-                                  orderQuantity: item.orderQuantity,
-                                  colorName: item.colorName,
-                                  sizeName: item.sizeName,
-                                });
-                                setShowBatchLabelModal(true);
-                              }}
-                              className="border-neutral-300 dark:border-neutral-700 text-neutral-800 dark:text-neutral-200 bg-transparent dark:bg-[#202024] hover:bg-neutral-100 dark:hover:bg-[#2A2A30] text-[11px] font-semibold h-7 px-2"
-                            >
-                              <Barcode className="h-3 w-3 mr-1" /> In Tem Lô
-                            </Button>
-                          ) : (
-                            <span className="text-neutral-400 dark:text-neutral-500">—</span>
-                          )}
+                          <Button
+                            variant="outline"
+                            size="sm"
+                            onClick={() => {
+                              setSelectedPoForBatchLabel({
+                                ...selectedPoForDetail,
+                                productName: item.productName,
+                                sku: item.sku,
+                                orderQuantity: item.orderQuantity,
+                                colorName: item.colorName,
+                                sizeName: item.sizeName,
+                                items: [item],
+                              });
+                              setShowBatchLabelModal(true);
+                            }}
+                            className="border-neutral-300 dark:border-neutral-700 text-neutral-800 dark:text-neutral-200 bg-transparent dark:bg-[#202024] hover:bg-neutral-100 dark:hover:bg-[#2A2A30] text-[11px] font-semibold h-7 px-2"
+                          >
+                            <Printer className="h-3 w-3 mr-1" /> In Tem Lô
+                          </Button>
                         </td>
                       </tr>
                     ))}
@@ -5377,17 +5576,15 @@ export function ProductsClient({
 
             <div className="flex flex-wrap items-center justify-between gap-3 border-t dark:border-neutral-800 pt-4">
               <div className="flex items-center gap-2">
-                {selectedPoForDetail.status !== "COMPLETED" && selectedPoForDetail.status !== "PARTIAL_RETURN" && (
-                  <Button
-                    onClick={() => {
-                      setSelectedPoForBatchLabel(selectedPoForDetail);
-                      setShowBatchLabelModal(true);
-                    }}
-                    className="bg-neutral-900 hover:bg-neutral-800 dark:bg-white dark:hover:bg-neutral-200 text-white dark:text-neutral-900 font-bold"
-                  >
-                    <Barcode className="h-4 w-4 mr-2" /> In Tem Tất Cả Lô Hàng
-                  </Button>
-                )}
+                <Button
+                  onClick={() => {
+                    setSelectedPoForBatchLabel(selectedPoForDetail);
+                    setShowBatchLabelModal(true);
+                  }}
+                  className="bg-neutral-900 hover:bg-neutral-800 dark:bg-white dark:hover:bg-neutral-200 text-white dark:text-neutral-900 font-bold"
+                >
+                  <Printer className="h-4 w-4 mr-2" /> Xuất & In Tem Dán Lô ({selectedPoForDetail.batchCode})
+                </Button>
 
                 {canEdit && (
                   <Button
@@ -8012,11 +8209,29 @@ export function ProductsClient({
               <p className="text-xs text-slate-500 dark:text-neutral-400">
                 💡 Bạn có thể cập nhật ngay giá bán chính thức theo mức giá mới hoặc giữ nguyên để xem xét tại Tab Sản phẩm.
               </p>
-              <div className="flex items-center gap-2">
+              <div className="flex items-center flex-wrap gap-2">
+                {pendingPoForLabelPrint && (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    onClick={() => {
+                      const target = pendingPoForLabelPrint;
+                      setPoPriceVarianceAlerts([]);
+                      setPendingPoForLabelPrint(null);
+                      openBatchLabelModal(target);
+                    }}
+                    className="text-xs font-bold border-indigo-300 dark:border-indigo-700 text-indigo-700 dark:text-indigo-300 bg-indigo-50/70 dark:bg-indigo-950/50 hover:bg-indigo-100"
+                  >
+                    <Printer className="h-3.5 w-3.5 mr-1.5" /> In Tem Dán Lô ({pendingPoForLabelPrint.batchCode})
+                  </Button>
+                )}
                 <Button
                   type="button"
                   variant="outline"
-                  onClick={() => setPoPriceVarianceAlerts([])}
+                  onClick={() => {
+                    setPoPriceVarianceAlerts([]);
+                    setPendingPoForLabelPrint(null);
+                  }}
                   className="text-xs font-semibold dark:bg-[#252529] dark:border-neutral-700 dark:text-neutral-200"
                 >
                   Để sau (Xem ở Tab Sản phẩm)
@@ -8048,14 +8263,19 @@ export function ProductsClient({
                         title: "Đã áp dụng giá bán mới",
                         body: `Đã cập nhật giá bán mới cho ${poPriceVarianceAlerts.length} biến thể theo giá nhập thực tế.`,
                       });
+                      const poToPrint = pendingPoForLabelPrint;
                       setPoPriceVarianceAlerts([]);
+                      setPendingPoForLabelPrint(null);
+                      if (poToPrint) {
+                        openBatchLabelModal(poToPrint);
+                      }
                     } catch (err: any) {
                       notify({ tone: "error", title: "Lỗi", body: err.message || "Không thể áp dụng giá mới" });
                     }
                   }}
                   className="bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold shadow-sm"
                 >
-                  <Check className="h-3.5 w-3.5 mr-1.5" /> Áp dụng ngay Giá bán POS/Web mới
+                  <Check className="h-3.5 w-3.5 mr-1.5" /> Áp dụng giá mới & In Tem Lô
                 </Button>
               </div>
             </div>
@@ -8063,12 +8283,15 @@ export function ProductsClient({
         </div>
       )}
 
-      {/* Modal In Tem May Mặc Bán Hàng (3 Mã chuẩn: SKU + Barcode cố định + Mã Lô/PO xuất xứ) */}
+      {/* Modal In Lại Tem Dự Phòng (Tab Tồn kho — Chỉ hiển thị hàng sẵn tồn, Lọc theo NSX & Bắt buộc lý do) */}
       <ProductTagPrintModal
-        product={selectedBarcodeProduct}
-        batches={selectedBarcodeProductBatches}
-        isOpen={!!selectedBarcodeProduct}
-        onClose={() => setSelectedBarcodeProduct(null)}
+        products={reprintTarget?.products ?? []}
+        groupTitle={reprintTarget?.title}
+        factoryOrders={reprintBatchSources}
+        manufacturers={manufacturers}
+        isOpen={!!reprintTarget}
+        onClose={() => setReprintTarget(null)}
+        onLogPrint={handleRecordLabelPrint}
         onPrinted={async (productId) => {
           try {
             await fetch(`/api/products/${productId}/mark-printed`, { method: "POST" });
@@ -8077,6 +8300,16 @@ export function ProductsClient({
             console.error("Mark printed error:", err);
           }
         }}
+      />
+
+      {/* Modal Lịch sử In Tem & Kiểm soát Nội bộ (Không thể xóa / sửa) */}
+      <PrintHistoryModal
+        isOpen={showPrintHistoryModal}
+        onClose={() => setShowPrintHistoryModal(false)}
+        logs={printLogs}
+        summary={printLogsSummary}
+        isLoading={isPrintLogsLoading}
+        onRefresh={() => mutatePrintLogs()}
       />
 
       {/* Modal Phóng to Xem Ảnh & Chỉnh sửa / Cắt xén Ảnh Sản phẩm */}

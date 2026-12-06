@@ -2,9 +2,11 @@ import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { requireAuth } from "@/lib/api-auth";
 import {
+  generateFixedRetailBarcode,
   getColorCode,
   getSizeCode,
   indexToLetter,
+  isValidRetailBarcode,
 } from "@/lib/sku-engine";
 import { logActivity } from "@/lib/activity-logger";
 
@@ -40,6 +42,54 @@ export async function GET() {
         orderBy: { createdAt: "desc" },
       }),
     ]);
+
+    // Auto-heal / backfill fixed retail EAN-8 barcodes for any existing product variant
+    // that is missing a barcode, has an invalid/duplicate barcode, or still holds a legacy "000..." placeholder.
+    const seenValidBarcodes = new Set<string>();
+    const toFix: Array<{ id: string; index: number }> = [];
+
+    for (let i = 0; i < products.length; i++) {
+      const bc = (products[i].barcode || "").trim();
+      if (isValidRetailBarcode(bc) && !seenValidBarcodes.has(bc)) {
+        seenValidBarcodes.add(bc);
+      } else {
+        toFix.push({ id: products[i].id, index: i });
+      }
+    }
+
+    if (toFix.length > 0) {
+      // Include archived barcodes too so newly assigned retail barcodes never collide company-wide
+      const allBarcodes = await prisma.product.findMany({
+        where: { companyId },
+        select: { barcode: true },
+      });
+      const usedBarcodes = new Set<string>(seenValidBarcodes);
+      for (const row of allBarcodes) {
+        const b = (row.barcode || "").trim();
+        if (b) usedBarcodes.add(b);
+      }
+
+      const updates: Array<{ id: string; index: number; barcode: string }> = [];
+      for (const item of toFix) {
+        const freshBarcode = generateFixedRetailBarcode(usedBarcodes);
+        usedBarcodes.add(freshBarcode);
+        updates.push({ ...item, barcode: freshBarcode });
+      }
+
+      await prisma.$transaction(
+        updates.map((u) =>
+          prisma.product.update({
+            where: { id: u.id },
+            data: { barcode: u.barcode, barcodeNeedsReprint: false },
+          })
+        )
+      );
+
+      for (const u of updates) {
+        products[u.index].barcode = u.barcode;
+        products[u.index].barcodeNeedsReprint = false;
+      }
+    }
 
     return NextResponse.json({ products, categories, manufacturers, collections });
   } catch (err: any) {
@@ -198,13 +248,14 @@ export async function POST(request: Request) {
     }
 
     // 4. Parse Variants from Dynamic Classification Groups OR Legacy Colors/Sizes
-    const { classificationGroups, previewSkus } = body as {
+    const { classificationGroups, previewSkus, previewBarcodes } = body as {
       classificationGroups?: Array<{
         id?: string;
         name: string;
         options: string[];
       }>;
       previewSkus?: Record<string, string>;
+      previewBarcodes?: Record<string, string>;
     };
 
     // Fetch all existing SKUs & Barcodes to guarantee 100% uniqueness (Adidas 6-char SKU + Fixed Retail EAN-8 Barcode)
@@ -335,10 +386,13 @@ export async function POST(request: Request) {
       for (let idx = 0; idx < combos.length; idx++) {
         const combo = combos[idx];
         const sku = assignedSkus[idx];
-        const barcode = generateFixedRetailBarcode(usedBarcodes);
-        usedBarcodes.add(barcode);
-
         const comboKey = combo.tierAttrs.map((a) => a.optionName).join(" • ");
+        const candidateBarcode = previewBarcodes?.[comboKey]?.trim();
+        const barcode =
+          candidateBarcode && isValidRetailBarcode(candidateBarcode) && !usedBarcodes.has(candidateBarcode)
+            ? candidateBarcode
+            : generateFixedRetailBarcode(usedBarcodes);
+        usedBarcodes.add(barcode);
         const vPrice =
           variantPrices && typeof variantPrices === "object"
             ? variantPrices[sku] ||
@@ -414,7 +468,11 @@ export async function POST(request: Request) {
           : generateAdidasSku(usedSkus);
       usedSkus.add(sku);
       const itemCode = sku;
-      const barcode = generateFixedRetailBarcode(usedBarcodes);
+      const singlePreviewBarcode = previewBarcodes?.["__SINGLE__"]?.trim();
+      const barcode =
+        singlePreviewBarcode && isValidRetailBarcode(singlePreviewBarcode) && !usedBarcodes.has(singlePreviewBarcode)
+          ? singlePreviewBarcode
+          : generateFixedRetailBarcode(usedBarcodes);
       usedBarcodes.add(barcode);
 
       const product = await prisma.product.create({

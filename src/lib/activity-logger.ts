@@ -6,7 +6,7 @@ export type LogActivityParams = {
   userName?: string | null;
   userEmail?: string | null;
   userRole?: string | null;
-  action: "CREATE" | "UPDATE" | "DELETE" | "APPROVE" | "REJECT" | "CANCEL" | "EXPORT" | "IMPORT" | "LOGIN";
+  action: "CREATE" | "UPDATE" | "DELETE" | "APPROVE" | "REJECT" | "CANCEL" | "EXPORT" | "IMPORT" | "LOGIN" | "PRINT_LABEL";
   module: "employees" | "schedule" | "store" | "shift_config" | "products" | "revenue" | "settings" | "auth";
   targetType: string; // e.g. "Employee", "ShiftAssignment", "Product", "Order", "Store", "Role", "FactoryOrder", "Rule"
   targetId?: string | null;
